@@ -138,3 +138,22 @@ class PortfolioAPITests(TestCase):
         self.assertIn('access', rot2.data)
         self.assertIn('refresh', rot2.data)
 
+    def test_portfolio_version_changes_on_update_and_disables_cache(self):
+        """GET /api/portfolio/version/ updates immediately after any mutation and disables caching."""
+        v1_res = self.client.get('/api/portfolio/version/')
+        self.assertEqual(v1_res.status_code, status.HTTP_200_OK)
+        self.assertIn('no-store', v1_res['Cache-Control'])
+        v1 = v1_res.data['version']
+
+        self.client.force_authenticate(user=self.admin_user)
+        self.client.post('/api/admin/skills/', {
+            'name': 'MySQL',
+            'category': 'Database',
+            'display_order': 2,
+            'is_visible': True,
+        }, format='json')
+
+        v2_res = self.client.get('/api/portfolio/version/')
+        self.assertEqual(v2_res.status_code, status.HTTP_200_OK)
+        self.assertNotEqual(v1, v2_res.data['version'])
+

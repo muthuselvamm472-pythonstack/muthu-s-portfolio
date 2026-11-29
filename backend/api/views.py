@@ -6,6 +6,7 @@ Public endpoints return portfolio data without auth.
 import os
 import re
 import base64
+import hashlib
 from django.conf import settings
 from django.http import HttpResponse, FileResponse, HttpResponseNotFound
 from django.contrib.auth import authenticate
@@ -13,6 +14,7 @@ from django.contrib.auth.models import User
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db.models import Q
+from django.db.models.functions import Length, Substr
 from django.utils.html import strip_tags
 from rest_framework import status, generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -150,8 +152,81 @@ class ChangeCredentialsView(APIView):
 # PUBLIC PORTFOLIO VIEW
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _compute_portfolio_version():
+    """Return a short hash representing the current state of all public portfolio sections."""
+    profile = Profile.objects.annotate(
+        img_len=Length('profile_image_url'),
+        img_head=Substr('profile_image_url', 1, 48),
+        res_len=Length('resume_data'),
+        res_head=Substr('resume_data', 1, 48),
+    ).values(
+        'full_name', 'professional_title', 'tagline', 'hero_description',
+        'profile_image', 'email', 'phone', 'location', 'resume_file',
+        'resume_url', 'resume_filename', 'hero_line1', 'hero_line2', 'hero_line3',
+        'status_badge_text', 'show_status_badge', 'typewriter_roles',
+        'button1_text', 'button1_url', 'button1_visible',
+        'button2_text', 'button2_url', 'button2_visible', 'show_hero_buttons',
+        'updated_at', 'img_len', 'img_head', 'res_len', 'res_head'
+    ).first()
+    about = About.objects.values(
+        'heading', 'short_description', 'detailed_description',
+        'current_focus', 'core_technologies', 'show_resume_button', 'updated_at'
+    ).first()
+    site_settings = SiteSettings.objects.values(
+        'theme_mode', 'primary_color', 'accent_color', 'background_color',
+        'text_color', 'card_color', 'border_radius',
+        'show_hero', 'show_about', 'show_skills', 'show_experience',
+        'show_certifications', 'show_projects', 'show_contact', 'show_footer',
+        'updated_at'
+    ).first()
+    skills = list(Skill.objects.order_by('id').values_list(
+        'id', 'name', 'category', 'icon', 'display_order', 'is_visible'
+    ))
+    exps = list(Experience.objects.order_by('id').values_list(
+        'id', 'role', 'company', 'location', 'start_date', 'end_date',
+        'description', 'technologies', 'company_logo', 'display_order', 'is_visible'
+    ))
+    certs = list(Certification.objects.annotate(
+        img_len=Length('certificate_image_data'),
+        img_head=Substr('certificate_image_data', 1, 48),
+    ).order_by('id').values_list(
+        'id', 'name', 'organization', 'issue_date', 'credential_url',
+        'certificate_image', 'display_order', 'is_visible', 'img_len', 'img_head'
+    ))
+    projs = list(Project.objects.annotate(
+        img_len=Length('project_image_url'),
+        img_head=Substr('project_image_url', 1, 48),
+    ).order_by('id').values_list(
+        'id', 'title', 'short_description', 'detailed_description', 'project_image',
+        'technologies', 'github_url', 'live_demo_url', 'is_featured',
+        'is_visible', 'display_order', 'img_len', 'img_head'
+    ))
+    social = list(SocialLink.objects.order_by('id').values_list(
+        'id', 'platform', 'url', 'icon', 'display_order', 'is_visible'
+    ))
+    raw = repr((profile, about, site_settings, skills, exps, certs, projs, social))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:20]
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
+@throttle_classes([])
+def portfolio_version(request):
+    """
+    GET /api/portfolio/version/
+    Ultra-lightweight version hash for fast cross-device live sync polling.
+    """
+    try:
+        response = Response({'version': _compute_portfolio_version()})
+        response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        return response
+    except Exception as e:
+        return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+@throttle_classes([])
 def public_portfolio(request):
     """
     GET /api/portfolio/
@@ -166,6 +241,7 @@ def public_portfolio(request):
         ctx = {'request': request}
 
         data = {
+            'version': _compute_portfolio_version(),
             'profile': ProfileSerializer(profile, context=ctx).data,
             'about': AboutSerializer(about, context=ctx).data,
             'skills': SkillSerializer(
@@ -190,7 +266,9 @@ def public_portfolio(request):
             ).data,
             'settings': SiteSettingsSerializer(site_settings, context=ctx).data,
         }
-        return Response(data)
+        response = Response(data)
+        response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        return response
     except Exception as e:
         return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 

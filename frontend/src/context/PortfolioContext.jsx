@@ -133,7 +133,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Authenticated API wrapper with timeout protection, Render cold-start retry,
  * JWT auto-refresh, and structured error parsing.
  */
+let activeWriteRequests = 0;
+let writeMutationSeq = 0;
+
 const apiRequest = async (url, method = 'GET', body = null, timeoutMs = 35000, retries = 1) => {
+  const isWrite = String(method || 'GET').toUpperCase() !== 'GET';
+  if (isWrite) {
+    activeWriteRequests += 1;
+    writeMutationSeq += 1;
+  }
+
   let token = localStorage.getItem(ACCESS_TOKEN_KEY);
   const headers = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -147,69 +156,76 @@ const apiRequest = async (url, method = 'GET', body = null, timeoutMs = 35000, r
     return { opts, timer };
   };
 
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    let timer = null;
-    try {
-      let req = makeOpts();
-      timer = req.timer;
-      let res = await fetch(getApiUrl(url), req.opts);
-      clearTimeout(timer);
+  try {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      let timer = null;
+      try {
+        let req = makeOpts();
+        timer = req.timer;
+        let res = await fetch(getApiUrl(url), req.opts);
+        clearTimeout(timer);
 
-      if (res && res.status === 401) {
-        const freshToken = await rotateAccessToken();
-        if (freshToken) {
-          headers['Authorization'] = `Bearer ${freshToken}`;
-          req = makeOpts();
-          timer = req.timer;
-          res = await fetch(getApiUrl(url), req.opts);
-          clearTimeout(timer);
+        if (res && res.status === 401) {
+          const freshToken = await rotateAccessToken();
+          if (freshToken) {
+            headers['Authorization'] = `Bearer ${freshToken}`;
+            req = makeOpts();
+            timer = req.timer;
+            res = await fetch(getApiUrl(url), req.opts);
+            clearTimeout(timer);
+          }
         }
-      }
 
-      const contentType = res.headers.get('content-type') || '';
-      const isJson = contentType.includes('application/json');
-      const parsed = isJson ? await res.json().catch(() => null) : null;
+        const contentType = res.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const parsed = isJson ? await res.json().catch(() => null) : null;
 
-      // Retry transient 502/503/504 or HTML splash screen during Render cold start
-      if (
-        attempt < retries &&
-        (res.status === 502 || res.status === 503 || res.status === 504 || (!isJson && res.status >= 500))
-      ) {
-        await sleep(1800 * (attempt + 1));
-        continue;
-      }
+        // Retry transient 502/503/504 or HTML splash screen during Render cold start
+        if (
+          attempt < retries &&
+          (res.status === 502 || res.status === 503 || res.status === 504 || (!isJson && res.status >= 500))
+        ) {
+          await sleep(1800 * (attempt + 1));
+          continue;
+        }
 
-      if (res.ok) {
-        return { ok: true, synced: true, status: res.status, data: parsed, error: null };
+        if (res.ok) {
+          return { ok: true, synced: true, status: res.status, data: parsed, error: null };
+        }
+        return {
+          ok: false,
+          synced: false,
+          status: res.status,
+          data: parsed,
+          error: formatApiError(parsed, res.status),
+        };
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        const isTimeout = err && err.name === 'AbortError';
+        if (attempt < retries && !isTimeout) {
+          await sleep(1500);
+          continue;
+        }
+        console.warn(`API ${method} ${url} failed:`, err);
+        return {
+          ok: false,
+          synced: false,
+          status: 0,
+          networkError: true,
+          data: null,
+          error: isTimeout
+            ? 'Backend server is waking up (timed out). Saved locally — retry Cloud Sync shortly.'
+            : 'Unable to reach backend server. Saved locally for Cloud Sync.',
+        };
       }
-      return {
-        ok: false,
-        synced: false,
-        status: res.status,
-        data: parsed,
-        error: formatApiError(parsed, res.status),
-      };
-    } catch (err) {
-      if (timer) clearTimeout(timer);
-      const isTimeout = err && err.name === 'AbortError';
-      if (attempt < retries && !isTimeout) {
-        await sleep(1500);
-        continue;
-      }
-      console.warn(`API ${method} ${url} failed:`, err);
-      return {
-        ok: false,
-        synced: false,
-        status: 0,
-        networkError: true,
-        data: null,
-        error: isTimeout
-          ? 'Backend server is waking up (timed out). Saved locally — retry Cloud Sync shortly.'
-          : 'Unable to reach backend server. Saved locally for Cloud Sync.',
-      };
+    }
+    return { ok: false, synced: false, error: 'Request failed after retries.' };
+  } finally {
+    if (isWrite) {
+      activeWriteRequests = Math.max(0, activeWriteRequests - 1);
+      writeMutationSeq += 1;
     }
   }
-  return { ok: false, synced: false, error: 'Request failed after retries.' };
 };
 
 // Auto-sequence order numbers without collisions
@@ -660,6 +676,7 @@ export const PortfolioProvider = ({ children }) => {
   const isRefreshingRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
   const hasLiveServerDataRef = useRef(false);
+  const lastVersionRef = useRef(null);
 
   const setData = useCallback((updater) => {
     setDataRaw((prev) => {
@@ -681,9 +698,13 @@ export const PortfolioProvider = ({ children }) => {
 
   const refreshPortfolioData = useCallback(async (force = false) => {
     const now = Date.now();
-    if (!force && (isRefreshingRef.current || now - lastRefreshAtRef.current < 2500)) {
+    if (activeWriteRequests > 0) {
       return false;
     }
+    if (!force && (isRefreshingRef.current || now - lastRefreshAtRef.current < 1500)) {
+      return false;
+    }
+    const seqAtStart = writeMutationSeq;
     isRefreshingRef.current = true;
     lastRefreshAtRef.current = now;
     try {
@@ -692,6 +713,12 @@ export const PortfolioProvider = ({ children }) => {
         const contentType = res.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
           const apiData = await res.json();
+          if (activeWriteRequests > 0 || seqAtStart !== writeMutationSeq) {
+            return false;
+          }
+          if (apiData && typeof apiData.version === 'string' && apiData.version) {
+            lastVersionRef.current = apiData.version;
+          }
           hasLiveServerDataRef.current = true;
           setData((prev) => formatAndMerge(apiData, prev));
           setSyncStatus((prev) => ({
@@ -784,8 +811,50 @@ export const PortfolioProvider = ({ children }) => {
     };
   }, [refreshPortfolioData]);
 
-  // Cross-tab + Cross-device live synchronization (focus, wake, reconnect, & visible polling)
+  // Cross-tab + Cross-device live synchronization (BroadcastChannel + 3s version check + focus/wake/reconnect)
   useEffect(() => {
+    let disposed = false;
+    let isCheckingVersion = false;
+
+    const checkForUpdates = async (isWakeEvent = false) => {
+      if (disposed || isCheckingVersion || isRefreshingRef.current || activeWriteRequests > 0) {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      isCheckingVersion = true;
+      const seqAtStart = writeMutationSeq;
+      try {
+        const res = await fetch(getApiUrl(`/api/portfolio/version/?_=${Date.now()}`), {
+          cache: 'no-store',
+        });
+        const contentType = res ? res.headers.get('content-type') || '' : '';
+        if (!res || !res.ok || !contentType.includes('application/json')) {
+          // Graceful fallback until backend deployment serves /api/portfolio/version/
+          const elapsed = Date.now() - lastRefreshAtRef.current;
+          if ((isWakeEvent && elapsed >= 5000) || elapsed >= 20000) {
+            await refreshPortfolioData(false);
+          }
+          return;
+        }
+        const payload = await res.json();
+        if (disposed || activeWriteRequests > 0 || seqAtStart !== writeMutationSeq) {
+          return;
+        }
+        const serverVersion = payload && typeof payload.version === 'string' && payload.version
+          ? payload.version
+          : null;
+        if (serverVersion && serverVersion !== lastVersionRef.current) {
+          await refreshPortfolioData(true);
+        }
+      } catch (_) {
+        // Ignore transient background network errors so cross-device polling stays silent
+      } finally {
+        isCheckingVersion = false;
+      }
+    };
+
     const handleBroadcast = (e) => {
       if (e?.data?.type === 'SYNC_PORTFOLIO' && e.data.payload) {
         setDataRaw(e.data.payload);
@@ -810,7 +879,7 @@ export const PortfolioProvider = ({ children }) => {
 
     const handleWakeOrFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      refreshPortfolioData(false);
+      checkForUpdates(true);
     };
 
     window.addEventListener('storage', handleStorage);
@@ -819,11 +888,11 @@ export const PortfolioProvider = ({ children }) => {
     window.addEventListener('online', handleWakeOrFocus);
 
     const pollTimer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      refreshPortfolioData(false);
-    }, 15000);
+      checkForUpdates(false);
+    }, 3000);
 
     return () => {
+      disposed = true;
       if (syncChannel) syncChannel.removeEventListener('message', handleBroadcast);
       window.removeEventListener('storage', handleStorage);
       document.removeEventListener('visibilitychange', handleWakeOrFocus);

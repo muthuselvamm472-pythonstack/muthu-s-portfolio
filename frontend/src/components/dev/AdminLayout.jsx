@@ -174,9 +174,6 @@ export const AdminLayout = () => {
               data={data}
               messages={messages}
               setActiveTab={setActiveTab}
-              syncStatus={syncStatus}
-              syncAllToCloud={syncAllToCloud}
-              showToast={showToast}
             />
           )}
 

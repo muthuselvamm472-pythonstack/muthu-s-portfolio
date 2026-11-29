@@ -8,6 +8,7 @@ from . import views
 urlpatterns = [
     # ── Public (no auth required) ──────────────────────────────────────────────
     path('portfolio/', views.public_portfolio, name='public_portfolio'),
+    path('portfolio/version/', views.portfolio_version, name='portfolio_version'),
     path('resume/', views.public_resume, name='public_resume'),
     path('contact/', views.submit_message, name='submit_message'),
 
