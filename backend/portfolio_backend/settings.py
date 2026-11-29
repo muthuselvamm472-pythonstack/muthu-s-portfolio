@@ -13,14 +13,28 @@ import os
 from pathlib import Path
 from decouple import config, Csv
 from datetime import timedelta
+import pymysql
+
+pymysql.install_as_MySQLdb()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = config('DJANGO_SECRET_KEY', default='muthu-portfolio-dev-secret-key-2026-change-in-prod')
+DEBUG = config('DJANGO_DEBUG', default=False, cast=bool)
 
-DEBUG = config('DJANGO_DEBUG', default=True, cast=bool)
+_dev_fallback_secret = 'muthu-portfolio-dev-secret-key-2026-change-in-prod'
+SECRET_KEY = config('DJANGO_SECRET_KEY', default='' if os.environ.get('RENDER') else _dev_fallback_secret)
+if not SECRET_KEY:
+    raise RuntimeError('DJANGO_SECRET_KEY environment variable is required on Render.')
 
-ALLOWED_HOSTS = config('DJANGO_ALLOWED_HOSTS', default='localhost,127.0.0.1,testserver,*', cast=Csv())
+ALLOWED_HOSTS = config('DJANGO_ALLOWED_HOSTS', default='.onrender.com,localhost,127.0.0.1', cast=Csv())
+
+CSRF_TRUSTED_ORIGINS = config(
+    'DJANGO_CSRF_TRUSTED_ORIGINS',
+    default='https://muthu-portfolio-backend.onrender.com,https://*.onrender.com',
+    cast=Csv()
+)
+
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -72,11 +86,28 @@ TEMPLATES = [
 WSGI_APPLICATION = 'portfolio_backend.wsgi.application'
 
 # ─── Database Configuration ────────────────────────────────────────────────────
-# Supports: DATABASE_URL (PostgreSQL for persistent cloud storage) | Oracle | SQLite (default)
+# Priority: Aiven MySQL (when DB_HOST is set) | DATABASE_URL (PostgreSQL) | Oracle | SQLite (default)
+DB_HOST = config('DB_HOST', default='').strip()
 DATABASE_URL = config('DATABASE_URL', default=None)
 DB_BACKEND = config('DB_BACKEND', default='sqlite')
 
-if DATABASE_URL:
+if DB_HOST:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': config('DB_NAME', default='defaultdb'),
+            'USER': config('DB_USER', default='avnadmin'),
+            'PASSWORD': config('DB_PASSWORD', default=''),
+            'HOST': DB_HOST,
+            'PORT': config('DB_PORT', default='25736'),
+            'CONN_MAX_AGE': 0,
+            'OPTIONS': {
+                'ssl': {'ca': BASE_DIR / 'ca.pem'},
+                'charset': 'utf8mb4',
+            },
+        }
+    }
+elif DATABASE_URL:
     import urllib.parse
     # Render, Neon, Supabase provide postgresql:// or postgres://
     url = urllib.parse.urlparse(DATABASE_URL)
