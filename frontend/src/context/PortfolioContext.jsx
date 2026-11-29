@@ -28,12 +28,13 @@ import { ACCESS_TOKEN_KEY, rotateAccessToken } from '../utils/tokenRefresh';
 
 const PortfolioContext = createContext(null);
 
-const STORAGE_KEY = 'muthu_portfolio_v8';
-const DELETED_MAP_KEY = 'muthu_deleted_map_v9';
+const STORAGE_KEY = 'muthu_portfolio_v9';
+const DELETED_MAP_KEY = 'muthu_deleted_map_v10';
 
-// Clear legacy cache keys safely (including old unscoped muthu_deleted_ids_v8)
+// Clear legacy polluted cache keys safely
 try {
   [
+    'muthu_portfolio_v8',
     'muthu_portfolio_v7',
     'muthu_portfolio_v6',
     'muthu_portfolio_v5',
@@ -42,6 +43,7 @@ try {
     'muthu_portfolio_data_v2',
     'muthu_portfolio_data',
     'muthu_deleted_ids_v8',
+    'muthu_deleted_map_v9',
   ].forEach((k) => localStorage.removeItem(k));
 } catch (_) {}
 
@@ -226,13 +228,24 @@ const assignSequentialOrders = (list = []) => {
 };
 
 /**
- * Non-Destructive List Merger (with per-collection deletion tombstones):
- * - Authoritative server items come first (unless deleted in this collection's tombstone set).
- * - Cached items with _needsSync or _userEdited keep local edits over older server versions.
- * - Offline/temp/deleted-on-ephemeral-restart items in cache are preserved & flagged for Cloud Sync.
+ * Non-Destructive List Merger (server-authoritative across devices):
+ * - Authoritative server items are always the baseline (excluding locally pending deletes).
+ * - Only genuinely unsynced offline edits/adds (_needsSync === true or temp IDs) override or append.
+ * - Previously synced items that no longer exist on the server were deleted on another device
+ *   and MUST be dropped locally (never resurrected or re-flagged as _needsSync).
  */
 const mergeList = (collectionKey, apiItems = [], cachedItems = [], semanticKeyFn = null) => {
   const deletedSet = getDeletedIds(collectionKey);
+  const apiIdSet = new Set(apiItems.map((item) => item && item.id !== undefined && item.id !== null ? String(item.id) : null).filter(Boolean));
+
+  // Prune stale tombstones that are already absent from the server
+  deletedSet.forEach((delId) => {
+    if (isNumericId(delId) && !apiIdSet.has(String(delId))) {
+      removeDeletedId(collectionKey, delId);
+      deletedSet.delete(delId);
+    }
+  });
+
   const resultMap = new Map();
   const seenSemanticKeys = new Set();
   const cachedMap = new Map();
@@ -249,10 +262,10 @@ const mergeList = (collectionKey, apiItems = [], cachedItems = [], semanticKeyFn
     if (deletedSet.has(key)) return;
 
     const cached = cachedMap.get(key);
-    if (cached && (cached._needsSync || cached._userEdited)) {
-      resultMap.set(key, { ...item, ...cached, id: itemId });
+    if (cached && cached._needsSync === true) {
+      resultMap.set(key, { ...item, ...cached, id: itemId, _needsSync: true });
     } else {
-      resultMap.set(key, { ...item, id: itemId, _needsSync: false });
+      resultMap.set(key, { ...item, id: itemId, _needsSync: false, _userEdited: false });
     }
 
     if (semanticKeyFn) {
@@ -261,7 +274,11 @@ const mergeList = (collectionKey, apiItems = [], cachedItems = [], semanticKeyFn
     }
   });
 
-  cachedItems.forEach((item, idx) => {
+  (cachedItems || []).forEach((item, idx) => {
+    if (!item) return;
+    const isPendingLocal = item._needsSync === true || !isNumericId(item.id);
+    if (!isPendingLocal) return;
+
     const itemId = item.id || `cache_${idx + 1}`;
     const key = String(itemId);
     if (deletedSet.has(key) || resultMap.has(key)) return;
@@ -272,7 +289,6 @@ const mergeList = (collectionKey, apiItems = [], cachedItems = [], semanticKeyFn
       if (sk) seenSemanticKeys.add(sk);
     }
 
-    // Preserve user-added item and flag for cloud re-sync
     resultMap.set(key, { ...item, id: itemId, _needsSync: true });
   });
 
@@ -299,16 +315,23 @@ const formatAndMerge = (apiData, prev) => {
   const p = apiData.profile || {};
   const a = apiData.about || {};
   const s = apiData.settings || {};
+  const isMockPrev = !!prev?._isMockFallback;
 
-  const profileEdited = prev?.profile?._userEdited || {};
-  const aboutEdited = prev?.about?._userEdited || {};
+  const hasUnsyncedProfile = !isMockPrev && !!prev?.profile?._needsSync;
+  const hasUnsyncedAbout = !isMockPrev && !!prev?.about?._needsSync;
+  const hasUnsyncedSections = !isMockPrev && !!prev?.sectionVisibility?._needsSync;
+  const hasUnsyncedTheme = !isMockPrev && !!prev?.themeSettings?._needsSync;
+
+  const profileEdited = hasUnsyncedProfile ? (prev?.profile?._userEdited || {}) : {};
+  const aboutEdited = hasUnsyncedAbout ? (prev?.about?._userEdited || {}) : {};
+  const sectionEdited = hasUnsyncedSections ? (prev?.sectionVisibility?._userEdited || {}) : {};
   const hasCachedResume = !!getCachedResumeData();
 
   const serverResume = p.resume_url;
   let mergedResumeUrl;
   if (profileEdited.resumeUrl && prev?.profile?.resumeUrl) {
     mergedResumeUrl = prev.profile.resumeUrl;
-  } else if (serverResume) {
+  } else if (serverResume !== undefined && serverResume !== null) {
     mergedResumeUrl = serverResume;
   } else if (hasCachedResume || prev?.profile?.resumeUrl === '/api/resume/') {
     mergedResumeUrl = prev?.profile?.resumeUrl || '/api/resume/';
@@ -373,6 +396,7 @@ const formatAndMerge = (apiData, prev) => {
   }));
 
   return {
+    _isMockFallback: false,
     profile: {
       fullName: pickEditedOrServer(profileEdited.fullName, prev?.profile?.fullName, p.full_name, mockPortfolioData.profile.fullName),
       title: pickEditedOrServer(profileEdited.title, prev?.profile?.title, p.professional_title, mockPortfolioData.profile.title),
@@ -426,8 +450,8 @@ const formatAndMerge = (apiData, prev) => {
       button2Text: pickEditedOrServer(profileEdited.button2Text, prev?.profile?.button2Text, p.button2_text, 'Download Resume'),
       button2Url: mergedResumeUrl,
       _userEdited: profileEdited,
-      _needsSync: !!prev?.profile?._needsSync,
-      _clientUpdatedAt: prev?.profile?._clientUpdatedAt,
+      _needsSync: hasUnsyncedProfile,
+      _clientUpdatedAt: hasUnsyncedProfile ? prev?.profile?._clientUpdatedAt : undefined,
     },
     about: {
       heading: pickEditedOrServer(aboutEdited.heading, prev?.about?.heading, a.heading, mockPortfolioData.about.heading),
@@ -442,67 +466,67 @@ const formatAndMerge = (apiData, prev) => {
         : prev?.about?.showResumeButton ?? true,
       resumeUrl: mergedResumeUrl,
       _userEdited: aboutEdited,
-      _needsSync: !!prev?.about?._needsSync,
-      _clientUpdatedAt: prev?.about?._clientUpdatedAt,
+      _needsSync: hasUnsyncedAbout,
+      _clientUpdatedAt: hasUnsyncedAbout ? prev?.about?._clientUpdatedAt : undefined,
     },
-    skills: mergeList('skills', apiSkills, prev?.skills || [], semanticKeys.skills),
-    experiences: mergeList('experiences', apiExp, prev?.experiences || [], semanticKeys.experiences),
-    certifications: mergeList('certifications', apiCerts, prev?.certifications || [], semanticKeys.certifications),
-    projects: mergeList('projects', apiProj, prev?.projects || [], semanticKeys.projects),
-    socialLinks: mergeList('socialLinks', apiSocial, prev?.socialLinks || [], semanticKeys.socialLinks),
+    skills: mergeList('skills', apiSkills, isMockPrev ? [] : (prev?.skills || []), semanticKeys.skills),
+    experiences: mergeList('experiences', apiExp, isMockPrev ? [] : (prev?.experiences || []), semanticKeys.experiences),
+    certifications: mergeList('certifications', apiCerts, isMockPrev ? [] : (prev?.certifications || []), semanticKeys.certifications),
+    projects: mergeList('projects', apiProj, isMockPrev ? [] : (prev?.projects || []), semanticKeys.projects),
+    socialLinks: mergeList('socialLinks', apiSocial, isMockPrev ? [] : (prev?.socialLinks || []), semanticKeys.socialLinks),
     sectionVisibility: {
-      hero: prev?.sectionVisibility?._userEdited?.hero !== undefined
+      hero: sectionEdited.hero !== undefined
         ? prev.sectionVisibility.hero
         : (s.show_hero !== undefined ? s.show_hero : prev?.sectionVisibility?.hero ?? true),
-      about: prev?.sectionVisibility?._userEdited?.about !== undefined
+      about: sectionEdited.about !== undefined
         ? prev.sectionVisibility.about
         : (s.show_about !== undefined ? s.show_about : prev?.sectionVisibility?.about ?? true),
-      skills: prev?.sectionVisibility?._userEdited?.skills !== undefined
+      skills: sectionEdited.skills !== undefined
         ? prev.sectionVisibility.skills
         : (s.show_skills !== undefined ? s.show_skills : prev?.sectionVisibility?.skills ?? true),
-      experience: prev?.sectionVisibility?._userEdited?.experience !== undefined
+      experience: sectionEdited.experience !== undefined
         ? prev.sectionVisibility.experience
         : (s.show_experience !== undefined ? s.show_experience : prev?.sectionVisibility?.experience ?? true),
-      certifications: prev?.sectionVisibility?._userEdited?.certifications !== undefined
+      certifications: sectionEdited.certifications !== undefined
         ? prev.sectionVisibility.certifications
         : (s.show_certifications !== undefined ? s.show_certifications : prev?.sectionVisibility?.certifications ?? true),
-      projects: prev?.sectionVisibility?._userEdited?.projects !== undefined
+      projects: sectionEdited.projects !== undefined
         ? prev.sectionVisibility.projects
         : (s.show_projects !== undefined ? s.show_projects : prev?.sectionVisibility?.projects ?? true),
-      contact: prev?.sectionVisibility?._userEdited?.contact !== undefined
+      contact: sectionEdited.contact !== undefined
         ? prev.sectionVisibility.contact
         : (s.show_contact !== undefined ? s.show_contact : prev?.sectionVisibility?.contact ?? true),
-      footer: prev?.sectionVisibility?._userEdited?.footer !== undefined
+      footer: sectionEdited.footer !== undefined
         ? prev.sectionVisibility.footer
         : (s.show_footer !== undefined ? s.show_footer : prev?.sectionVisibility?.footer ?? true),
-      _userEdited: prev?.sectionVisibility?._userEdited || {},
-      _needsSync: !!prev?.sectionVisibility?._needsSync,
+      _userEdited: sectionEdited,
+      _needsSync: hasUnsyncedSections,
     },
     themeSettings: {
       ...(prev?.themeSettings || mockPortfolioData.themeSettings),
-      themeMode: prev?.themeSettings?._userEdited
+      themeMode: hasUnsyncedTheme
         ? prev.themeSettings.themeMode
         : (s.theme_mode || prev?.themeSettings?.themeMode || mockPortfolioData.themeSettings.themeMode),
-      primaryColor: prev?.themeSettings?._userEdited
+      primaryColor: hasUnsyncedTheme
         ? prev.themeSettings.primaryColor
         : (s.primary_color || prev?.themeSettings?.primaryColor || mockPortfolioData.themeSettings.primaryColor),
-      accentColor: prev?.themeSettings?._userEdited
+      accentColor: hasUnsyncedTheme
         ? prev.themeSettings.accentColor
         : (s.accent_color || prev?.themeSettings?.accentColor || mockPortfolioData.themeSettings.accentColor),
-      backgroundColor: prev?.themeSettings?._userEdited
+      backgroundColor: hasUnsyncedTheme
         ? prev.themeSettings.backgroundColor
         : (s.background_color || prev?.themeSettings?.backgroundColor || mockPortfolioData.themeSettings.backgroundColor),
-      textColor: prev?.themeSettings?._userEdited
+      textColor: hasUnsyncedTheme
         ? prev.themeSettings.textColor
         : (s.text_color || prev?.themeSettings?.textColor || mockPortfolioData.themeSettings.textColor),
-      cardColor: prev?.themeSettings?._userEdited
+      cardColor: hasUnsyncedTheme
         ? prev.themeSettings.cardColor
         : (s.card_color || prev?.themeSettings?.cardColor || mockPortfolioData.themeSettings.cardColor),
-      borderRadius: prev?.themeSettings?._userEdited
+      borderRadius: hasUnsyncedTheme
         ? prev.themeSettings.borderRadius
         : (s.border_radius || prev?.themeSettings?.borderRadius || mockPortfolioData.themeSettings.borderRadius),
-      _userEdited: prev?.themeSettings?._userEdited || false,
-      _needsSync: !!prev?.themeSettings?._needsSync,
+      _userEdited: hasUnsyncedTheme,
+      _needsSync: hasUnsyncedTheme,
     },
     contact: {
       email: pickEditedOrServer(profileEdited.email, prev?.profile?.email, p.email, mockPortfolioData.contact.email),
@@ -607,9 +631,9 @@ const collectionSpecs = {
 };
 
 const countPendingSync = (portfolioData) => {
-  if (!portfolioData) return 0;
+  if (!portfolioData || portfolioData._isMockFallback) return 0;
   const listCount = ['skills', 'experiences', 'certifications', 'projects', 'socialLinks'].reduce(
-    (sum, key) => sum + (portfolioData[key] || []).filter((item) => item._needsSync).length,
+    (sum, key) => sum + (portfolioData[key] || []).filter((item) => item && item._needsSync === true).length,
     0
   );
   const singletonCount =
@@ -621,7 +645,7 @@ const countPendingSync = (portfolioData) => {
 };
 
 export const PortfolioProvider = ({ children }) => {
-  const [data, setDataRaw] = useState(() => loadCache() || mockPortfolioData);
+  const [data, setDataRaw] = useState(() => loadCache() || { ...mockPortfolioData, _isMockFallback: true });
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncStatus, setSyncStatus] = useState({
@@ -633,6 +657,9 @@ export const PortfolioProvider = ({ children }) => {
 
   const dataRef = useRef(data);
   dataRef.current = data;
+  const isRefreshingRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  const hasLiveServerDataRef = useRef(false);
 
   const setData = useCallback((updater) => {
     setDataRaw((prev) => {
@@ -652,13 +679,20 @@ export const PortfolioProvider = ({ children }) => {
     setSyncStatus((prev) => (prev.pendingCount === pendingCount ? prev : { ...prev, pendingCount }));
   }, [data]);
 
-  const refreshPortfolioData = useCallback(async () => {
+  const refreshPortfolioData = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && (isRefreshingRef.current || now - lastRefreshAtRef.current < 2500)) {
+      return false;
+    }
+    isRefreshingRef.current = true;
+    lastRefreshAtRef.current = now;
     try {
-      const res = await fetch(getApiUrl('/api/portfolio/'));
+      const res = await fetch(getApiUrl(`/api/portfolio/?_=${now}`), { cache: 'no-store' });
       if (res && res.ok) {
         const contentType = res.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
           const apiData = await res.json();
+          hasLiveServerDataRef.current = true;
           setData((prev) => formatAndMerge(apiData, prev));
           setSyncStatus((prev) => ({
             ...prev,
@@ -667,12 +701,19 @@ export const PortfolioProvider = ({ children }) => {
             error: null,
           }));
 
-          if (apiData?.settings?.theme_mode && !dataRef.current?.themeSettings?._userEdited) {
-            localStorage.setItem('muthu_portfolio_default_theme', apiData.settings.theme_mode);
+          if (apiData?.settings?.theme_mode && !dataRef.current?.themeSettings?._needsSync) {
+            const prevDefault = localStorage.getItem('muthu_portfolio_default_theme');
+            const nextDefault = apiData.settings.theme_mode;
+            localStorage.setItem('muthu_portfolio_default_theme', nextDefault);
+            const adminChangedDefault = prevDefault && prevDefault !== nextDefault;
+            if (adminChangedDefault) {
+              localStorage.removeItem('muthu_portfolio_user_selected_theme');
+            }
             const manualTheme = localStorage.getItem('muthu_portfolio_user_selected_theme');
-            if (!manualTheme) {
-              localStorage.setItem('muthu_portfolio_theme_mode', apiData.settings.theme_mode);
-              document.documentElement.setAttribute('data-theme', apiData.settings.theme_mode);
+            if (!manualTheme || adminChangedDefault) {
+              localStorage.setItem('muthu_portfolio_theme_mode', nextDefault);
+              document.documentElement.setAttribute('data-theme', nextDefault);
+              window.dispatchEvent(new CustomEvent('muthu-theme-sync', { detail: { mode: nextDefault } }));
             }
           }
           return true;
@@ -682,6 +723,7 @@ export const PortfolioProvider = ({ children }) => {
       console.warn('Backend fetch failed, relying on persistent local cache:', err);
       setSyncStatus((prev) => ({ ...prev, state: 'offline', error: 'Backend waking up / offline' }));
     } finally {
+      isRefreshingRef.current = false;
       setLoading(false);
     }
     return false;
@@ -712,7 +754,7 @@ export const PortfolioProvider = ({ children }) => {
           } catch (_) {}
         }
 
-        if (idbSnap && typeof idbSnap === 'object') {
+        if (!hasLiveServerDataRef.current && idbSnap && typeof idbSnap === 'object') {
           setDataRaw((prev) => {
             const prevTime = Math.max(prev?.profile?._clientUpdatedAt || 0, prev?.about?._clientUpdatedAt || 0);
             const idbTime = Math.max(idbSnap?.profile?._clientUpdatedAt || 0, idbSnap?.about?._clientUpdatedAt || 0);
@@ -735,20 +777,21 @@ export const PortfolioProvider = ({ children }) => {
           });
         }
       } catch (_) {}
-      if (active) refreshPortfolioData();
+      if (active) refreshPortfolioData(true);
     })();
     return () => {
       active = false;
     };
   }, [refreshPortfolioData]);
 
-  // Cross-tab instant synchronization
+  // Cross-tab + Cross-device live synchronization (focus, wake, reconnect, & visible polling)
   useEffect(() => {
     const handleBroadcast = (e) => {
       if (e?.data?.type === 'SYNC_PORTFOLIO' && e.data.payload) {
         setDataRaw(e.data.payload);
       } else if (e?.data?.type === 'SYNC_THEME' && e.data.mode) {
         document.documentElement.setAttribute('data-theme', e.data.mode);
+        window.dispatchEvent(new CustomEvent('muthu-theme-sync', { detail: { mode: e.data.mode } }));
       }
     };
     if (syncChannel) {
@@ -760,15 +803,35 @@ export const PortfolioProvider = ({ children }) => {
         try {
           setDataRaw(sanitizeCompactForInitialRender(JSON.parse(e.newValue)));
         } catch (_) {}
+      } else if (e.key === DELETED_MAP_KEY) {
+        refreshPortfolioData(true);
       }
     };
+
+    const handleWakeOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshPortfolioData(false);
+    };
+
     window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleWakeOrFocus);
+    window.addEventListener('focus', handleWakeOrFocus);
+    window.addEventListener('online', handleWakeOrFocus);
+
+    const pollTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshPortfolioData(false);
+    }, 15000);
 
     return () => {
       if (syncChannel) syncChannel.removeEventListener('message', handleBroadcast);
       window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleWakeOrFocus);
+      window.removeEventListener('focus', handleWakeOrFocus);
+      window.removeEventListener('online', handleWakeOrFocus);
+      window.clearInterval(pollTimer);
     };
-  }, []);
+  }, [refreshPortfolioData]);
 
   const fetchMessages = useCallback(async () => {
     const result = await apiRequest('/api/admin/messages/');
@@ -786,7 +849,7 @@ export const PortfolioProvider = ({ children }) => {
         saveCachedResumeData(fields.resumeUrl, fields.resumeFilename || 'Muthu_Selvam_Resume.pdf');
       } else if (fields.clearResume || fields.resumeUrl === '/Muthu_Selvam_Resume.pdf' || fields.resumeUrl === '') {
         clearCachedResumeData();
-      }
+      }           
 
       setData((prev) => {
         const userEdited = { ...(prev?.profile?._userEdited || {}) };
@@ -864,6 +927,7 @@ export const PortfolioProvider = ({ children }) => {
           profile: {
             ...prev.profile,
             _needsSync: false,
+            _userEdited: {},
             ...(result.data?.resume_url
               ? {
                   resumeUrl: result.data.resume_url,
@@ -911,7 +975,7 @@ export const PortfolioProvider = ({ children }) => {
 
       const result = await apiRequest('/api/admin/about/', 'PUT', payload);
       if (result.ok) {
-        setData((prev) => ({ ...prev, about: { ...prev.about, _needsSync: false } }));
+        setData((prev) => ({ ...prev, about: { ...prev.about, _needsSync: false, _userEdited: {} } }));
       }
       return result;
     },
@@ -947,7 +1011,7 @@ export const PortfolioProvider = ({ children }) => {
           ...prev,
           [collectionKey]: (prev[collectionKey] || []).map((entry) =>
             String(entry.id) === String(tempId)
-              ? { ...entry, id: result.data.id, _needsSync: false }
+              ? { ...entry, id: result.data.id, _needsSync: false, _userEdited: false }
               : entry
           ),
         }));
@@ -986,7 +1050,7 @@ export const PortfolioProvider = ({ children }) => {
           setData((prev) => ({
             ...prev,
             [collectionKey]: (prev[collectionKey] || []).map((entry) =>
-              String(entry.id) === String(id) ? { ...entry, _needsSync: false } : entry
+              String(entry.id) === String(id) ? { ...entry, _needsSync: false, _userEdited: false } : entry
             ),
           }));
         }
@@ -1000,7 +1064,7 @@ export const PortfolioProvider = ({ children }) => {
           ...prev,
           [collectionKey]: (prev[collectionKey] || []).map((entry) =>
             String(entry.id) === String(id)
-              ? { ...entry, id: createRes.data.id, _needsSync: false }
+              ? { ...entry, id: createRes.data.id, _needsSync: false, _userEdited: false }
               : entry
           ),
         }));
@@ -1084,10 +1148,18 @@ export const PortfolioProvider = ({ children }) => {
       if (fieldMap[key]) {
         const res = await apiRequest('/api/admin/settings/', 'PUT', { [fieldMap[key]]: nextValue });
         if (res.ok) {
-          setData((prev) => ({
-            ...prev,
-            sectionVisibility: { ...(prev.sectionVisibility || {}), _needsSync: false },
-          }));
+          setData((prev) => {
+            const nextEdited = { ...(prev.sectionVisibility?._userEdited || {}) };
+            delete nextEdited[key];
+            return {
+              ...prev,
+              sectionVisibility: {
+                ...(prev.sectionVisibility || {}),
+                _userEdited: nextEdited,
+                _needsSync: Object.keys(nextEdited).length > 0,
+              },
+            };
+          });
         }
         return res;
       }
@@ -1112,6 +1184,7 @@ export const PortfolioProvider = ({ children }) => {
         localStorage.setItem('muthu_portfolio_default_theme', newSettings.themeMode);
         localStorage.setItem('muthu_portfolio_theme_mode', newSettings.themeMode);
         document.documentElement.setAttribute('data-theme', newSettings.themeMode);
+        window.dispatchEvent(new CustomEvent('muthu-theme-sync', { detail: { mode: newSettings.themeMode } }));
         if (syncChannel) {
           try {
             syncChannel.postMessage({ type: 'SYNC_THEME', mode: newSettings.themeMode });
@@ -1131,7 +1204,7 @@ export const PortfolioProvider = ({ children }) => {
       if (res.ok) {
         setData((prev) => ({
           ...prev,
-          themeSettings: { ...(prev.themeSettings || {}), _needsSync: false },
+          themeSettings: { ...(prev.themeSettings || {}), _userEdited: false, _needsSync: false },
         }));
       }
       return res;
@@ -1139,80 +1212,106 @@ export const PortfolioProvider = ({ children }) => {
     [setData]
   );
 
-  // ─── FULL CLOUD SYNC ENGINE (Reconciles all 11 sections + resume + pending items + deletions) ─
+  // ─── FULL CLOUD SYNC ENGINE (Reconciles pending local edits & pulls live server state) ─
   const syncAllToCloud = useCallback(async () => {
     const token = localStorage.getItem(ACCESS_TOKEN_KEY);
     if (!token) {
       return { ok: false, error: 'Admin login required to sync to Cloud Database.' };
     }
 
+    const serverSemanticKey = (collectionKey, row) => {
+      if (!row) return '';
+      if (collectionKey === 'skills') {
+        return `${(row.name || '').trim().toLowerCase()}|${(row.category || '').trim().toLowerCase()}`;
+      }
+      if (collectionKey === 'experiences') {
+        return `${(row.role || '').trim().toLowerCase()}|${(row.company || '').trim().toLowerCase()}`;
+      }
+      if (collectionKey === 'certifications') {
+        return `${(row.name || '').trim().toLowerCase()}|${(row.organization || '').trim().toLowerCase()}`;
+      }
+      if (collectionKey === 'projects') {
+        return `${(row.title || '').trim().toLowerCase()}`;
+      }
+      if (collectionKey === 'socialLinks') {
+        return `${(row.platform || '').trim().toLowerCase()}|${(row.url || '').trim().toLowerCase()}`;
+      }
+      return '';
+    };
+
     setSyncStatus((prev) => ({ ...prev, state: 'syncing', error: null }));
     const current = dataRef.current;
     let errors = [];
     let syncedCount = 0;
 
-    // 1. Fetch live backend snapshot to detect missing items & pending server deletions
+    // 1. Fetch live backend snapshot to detect existing records & pending server deletions
     let serverSnapshot = null;
     try {
-      const snapRes = await fetch(getApiUrl('/api/portfolio/'));
+      const snapRes = await fetch(getApiUrl(`/api/portfolio/?_=${Date.now()}`), { cache: 'no-store' });
       if (snapRes.ok) serverSnapshot = await snapRes.json();
     } catch (_) {}
 
-    // 2. Sync Profile & Hero (plus locally/IDB cached Base64 resume if available)
+    // 2. Sync Profile & Hero only when locally pending unsynced edits exist
     const cachedResumeB64 = getCachedResumeData() || (await hydrateCachedResumeFromIdb());
-    const profilePayload = {
-      ...current.profile,
-      resumeUrl: cachedResumeB64 || current.profile?.resumeUrl,
-      resumeFilename: getCachedResumeFilename(),
-    };
-    delete profilePayload._userEdited;
-    delete profilePayload._clientUpdatedAt;
-    delete profilePayload._needsSync;
-    const pRes = await updateProfile(profilePayload);
-    if (pRes.ok) syncedCount++;
-    else errors.push(`Profile/Hero: ${pRes.error}`);
-
-    // 3. Sync About
-    const aboutPayload = { ...(current.about || {}) };
-    delete aboutPayload._userEdited;
-    delete aboutPayload._clientUpdatedAt;
-    delete aboutPayload._needsSync;
-    const aRes = await updateAbout(aboutPayload);
-    if (aRes.ok) syncedCount++;
-    else errors.push(`About: ${aRes.error}`);
-
-    // 4. Sync Section Settings & Theme
-    const sv = current.sectionVisibility || {};
-    const ts = current.themeSettings || {};
-    const sRes = await apiRequest('/api/admin/settings/', 'PUT', {
-      show_hero: sv.hero !== false,
-      show_about: sv.about !== false,
-      show_skills: sv.skills !== false,
-      show_experience: sv.experience !== false,
-      show_certifications: sv.certifications !== false,
-      show_projects: sv.projects !== false,
-      show_contact: sv.contact !== false,
-      show_footer: sv.footer !== false,
-      theme_mode: ts.themeMode,
-      primary_color: ts.primaryColor,
-      accent_color: ts.accentColor,
-      background_color: ts.backgroundColor,
-      text_color: ts.textColor,
-      card_color: ts.cardColor,
-      border_radius: ts.borderRadius,
-    });
-    if (sRes.ok) {
-      syncedCount++;
-      setData((prev) => ({
-        ...prev,
-        sectionVisibility: { ...(prev.sectionVisibility || {}), _needsSync: false },
-        themeSettings: { ...(prev.themeSettings || {}), _needsSync: false },
-      }));
-    } else {
-      errors.push(`Settings/Theme: ${sRes.error}`);
+    if (current.profile?._needsSync) {
+      const profilePayload = {
+        ...current.profile,
+        resumeUrl: cachedResumeB64 || current.profile?.resumeUrl,
+        resumeFilename: getCachedResumeFilename(),
+      };
+      delete profilePayload._userEdited;
+      delete profilePayload._clientUpdatedAt;
+      delete profilePayload._needsSync;
+      const pRes = await updateProfile(profilePayload);
+      if (pRes.ok) syncedCount++;
+      else errors.push(`Profile/Hero: ${pRes.error}`);
     }
 
-    // 5. Reconcile all 5 list collections (flush pending deletions + push pending creates/updates)
+    // 3. Sync About only when locally pending unsynced edits exist
+    if (current.about?._needsSync) {
+      const aboutPayload = { ...(current.about || {}) };
+      delete aboutPayload._userEdited;
+      delete aboutPayload._clientUpdatedAt;
+      delete aboutPayload._needsSync;
+      const aRes = await updateAbout(aboutPayload);
+      if (aRes.ok) syncedCount++;
+      else errors.push(`About: ${aRes.error}`);
+    }
+
+    // 4. Sync Section Settings & Theme only when locally pending unsynced edits exist
+    const sv = current.sectionVisibility || {};
+    const ts = current.themeSettings || {};
+    if (sv._needsSync || ts._needsSync) {
+      const sRes = await apiRequest('/api/admin/settings/', 'PUT', {
+        show_hero: sv.hero !== false,
+        show_about: sv.about !== false,
+        show_skills: sv.skills !== false,
+        show_experience: sv.experience !== false,
+        show_certifications: sv.certifications !== false,
+        show_projects: sv.projects !== false,
+        show_contact: sv.contact !== false,
+        show_footer: sv.footer !== false,
+        theme_mode: ts.themeMode,
+        primary_color: ts.primaryColor,
+        accent_color: ts.accentColor,
+        background_color: ts.backgroundColor,
+        text_color: ts.textColor,
+        card_color: ts.cardColor,
+        border_radius: ts.borderRadius,
+      });
+      if (sRes.ok) {
+        syncedCount++;
+        setData((prev) => ({
+          ...prev,
+          sectionVisibility: { ...(prev.sectionVisibility || {}), _userEdited: {}, _needsSync: false },
+          themeSettings: { ...(prev.themeSettings || {}), _userEdited: false, _needsSync: false },
+        }));
+      } else {
+        errors.push(`Settings/Theme: ${sRes.error}`);
+      }
+    }
+
+    // 5. Reconcile all 5 list collections (flush pending deletions + push only pending creations/updates)
     const serverKeyMap = {
       skills: serverSnapshot?.skills || [],
       experiences: serverSnapshot?.experiences || [],
@@ -1223,7 +1322,8 @@ export const PortfolioProvider = ({ children }) => {
 
     for (const key of Object.keys(collectionSpecs)) {
       const spec = collectionSpecs[key];
-      const serverIds = new Set((serverKeyMap[key] || []).map((row) => String(row.id)));
+      const serverRows = serverKeyMap[key] || [];
+      const serverIds = new Set(serverRows.map((row) => String(row.id)));
 
       // 5a. Flush pending offline deletions to server
       const pendingDeleteIds = getDeletedIds(key);
@@ -1245,28 +1345,36 @@ export const PortfolioProvider = ({ children }) => {
         }
       }
 
-      // 5b. Push pending creations/updates
+      // 5b. Push ONLY genuinely pending local creations/updates (never re-POST items deleted elsewhere)
       const localItems = current[key] || [];
       for (const item of localItems) {
-        const missingOnServer =
-          item._needsSync || !isNumericId(item.id) || (serverSnapshot && !serverIds.has(String(item.id)));
-        if (!missingOnServer) continue;
+        const isPendingPush = item && (item._needsSync === true || !isNumericId(item.id));
+        if (!isPendingPush) continue;
 
         const apiBody = spec.toApi(item);
+        const itemSemantic = semanticKeys[key] ? semanticKeys[key](item) : '';
+        const semanticMatch = itemSemantic
+          ? serverRows.find((row) => serverSemanticKey(key, row) === itemSemantic)
+          : null;
+
         let itemRes;
         if (isNumericId(item.id) && serverIds.has(String(item.id))) {
           itemRes = await apiRequest(`${spec.endpoint}${item.id}/`, 'PUT', apiBody);
+        } else if (semanticMatch && semanticMatch.id) {
+          itemRes = await apiRequest(`${spec.endpoint}${semanticMatch.id}/`, 'PUT', apiBody);
         } else {
           itemRes = await apiRequest(spec.endpoint, 'POST', apiBody);
         }
 
         if (itemRes.ok) {
           syncedCount++;
-          const newId = itemRes.data?.id || item.id;
+          const newId = itemRes.data?.id || semanticMatch?.id || item.id;
           setData((prev) => ({
             ...prev,
             [key]: (prev[key] || []).map((entry) =>
-              String(entry.id) === String(item.id) ? { ...entry, id: newId, _needsSync: false } : entry
+              String(entry.id) === String(item.id)
+                ? { ...entry, id: newId, _needsSync: false, _userEdited: false }
+                : entry
             ),
           }));
         } else {
@@ -1275,7 +1383,7 @@ export const PortfolioProvider = ({ children }) => {
       }
     }
 
-    await refreshPortfolioData();
+    await refreshPortfolioData(true);
 
     if (errors.length === 0) {
       setSyncStatus({

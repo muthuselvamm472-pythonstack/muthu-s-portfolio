@@ -16,10 +16,10 @@ const DB_VERSION = 1;
 const STORE_NAME = 'kv';
 
 export const IDB_KEYS = {
-  SNAPSHOT: 'portfolio_snapshot_v8',
+  SNAPSHOT: 'portfolio_snapshot_v9',
   RESUME_DATA: 'resume_data_v1',
   RESUME_NAME: 'resume_filename_v1',
-  DELETED_IDS: 'deleted_ids_v8',
+  DELETED_IDS: 'deleted_ids_v10',
 };
 
 const LARGE_DATA_THRESHOLD = 4096; // chars

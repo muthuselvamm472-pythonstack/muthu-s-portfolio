@@ -32,6 +32,31 @@ export const ThemeProvider = ({ children }) => {
     document.documentElement.setAttribute('data-theme', themeMode);
   }, [themeMode]);
 
+  // Keep ThemeContext React state in sync when backend/other-device theme updates arrive
+  useEffect(() => {
+    const handleRemoteTheme = (event) => {
+      const nextMode = event?.detail?.mode;
+      if (nextMode === 'light' || nextMode === 'dark') {
+        setThemeModeState(nextMode);
+        document.documentElement.setAttribute('data-theme', nextMode);
+      }
+    };
+    const handleStorageTheme = (e) => {
+      if ((e.key === 'muthu_portfolio_theme_mode' || e.key === 'muthu_portfolio_default_theme') && e.newValue) {
+        if (e.newValue === 'light' || e.newValue === 'dark') {
+          setThemeModeState(e.newValue);
+          document.documentElement.setAttribute('data-theme', e.newValue);
+        }
+      }
+    };
+    window.addEventListener('muthu-theme-sync', handleRemoteTheme);
+    window.addEventListener('storage', handleStorageTheme);
+    return () => {
+      window.removeEventListener('muthu-theme-sync', handleRemoteTheme);
+      window.removeEventListener('storage', handleStorageTheme);
+    };
+  }, []);
+
   return (
     <ThemeContext.Provider value={{ themeMode, theme: themeMode, toggleTheme, setThemeMode, setAdminDefaultTheme }}>
       {children}
