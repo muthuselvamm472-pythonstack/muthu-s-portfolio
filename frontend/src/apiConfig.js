@@ -134,6 +134,16 @@ const dataUrlToBlobUrl = (dataUrl) => {
   }
 };
 
+export const safeHref = (url, fallback = '#') => {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed) return fallback;
+  if (/^(javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+};
+
 /**
  * Intelligently resolves the Resume URL:
  * - Preserves newly uploaded Base64 data URLs via Blob URL.
@@ -144,7 +154,7 @@ const dataUrlToBlobUrl = (dataUrl) => {
 export const resolveResumeUrl = (rawUrl) => {
   const cachedData = getCachedResumeData();
 
-  if (typeof rawUrl === 'string' && rawUrl.startsWith('data:')) {
+  if (typeof rawUrl === 'string' && /^data:(application\/pdf|image\/)/i.test(rawUrl)) {
     return dataUrlToBlobUrl(rawUrl);
   }
   if (typeof rawUrl === 'string' && (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))) {
@@ -159,5 +169,5 @@ export const resolveResumeUrl = (rawUrl) => {
   if (rawUrl.startsWith('/api/') || rawUrl.startsWith('/media/')) {
     return getApiUrl(rawUrl);
   }
-  return rawUrl;
+  return safeHref(rawUrl, '/Muthu_Selvam_Resume.pdf');
 };

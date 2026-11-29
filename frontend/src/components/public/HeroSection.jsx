@@ -4,7 +4,7 @@ import { ScrollReveal } from '../common/ScrollReveal';
 import { Typewriter } from '../common/Typewriter';
 import { Tech3DCarousel } from './Tech3DCarousel';
 import { usePortfolio } from '../../context/PortfolioContext';
-import { resolveResumeUrl } from '../../apiConfig';
+import { resolveResumeUrl, safeHref } from '../../apiConfig';
 import { SocialIcon } from '../common/SocialIcon';
 import { Sparkles, FileText } from 'lucide-react';
 
@@ -79,7 +79,7 @@ export const HeroSection = () => {
 
           {profile.showHeroButtons && (
             <div className="hero-actions">
-              <Button href={profile.button1Url || '#projects'} variant="primary">
+              <Button href={safeHref(profile.button1Url, '#projects')} variant="primary">
                 {profile.button1Text || 'View My Work'}
               </Button>
               <Button href={resolveResumeUrl(profile.resumeUrl || profile.button2Url)} variant="secondary" target="_blank" rel="noreferrer">
@@ -92,7 +92,7 @@ export const HeroSection = () => {
             {socialLinks.map((link, idx) => (
               <a
                 key={link.id || idx}
-                href={link.url}
+                href={safeHref(link.url)}
                 target="_blank"
                 rel="noreferrer"
                 className="social-link-item"

@@ -7,10 +7,13 @@ import os
 import re
 import base64
 import hashlib
+import logging
 from django.conf import settings
 from django.http import HttpResponse, FileResponse, HttpResponseNotFound
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db.models import Q
@@ -19,11 +22,41 @@ from django.utils.html import strip_tags
 from rest_framework import status, generics
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.throttling import AnonRateThrottle
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import IsAuthenticated, IsAdminUser, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
+
+logger = logging.getLogger(__name__)
+
+
+class LoginRateThrottle(AnonRateThrottle):
+    scope = 'login'
+
+
+class ContactRateThrottle(AnonRateThrottle):
+    scope = 'contact'
+
+
+class VersionPollRateThrottle(AnonRateThrottle):
+    scope = 'version_poll'
+
+
+class PortfolioFetchRateThrottle(AnonRateThrottle):
+    scope = 'portfolio_fetch'
+
+
+def _strip_dangerous_urls(request_data, url_fields):
+    """Reject javascript:/vbscript:/data:text/html URIs across link and asset fields."""
+    cleaned = request_data.copy() if hasattr(request_data, 'copy') else dict(request_data)
+    dangerous_re = re.compile(r'^\s*(javascript|vbscript|data\s*:\s*text/html)\s*:', flags=re.IGNORECASE)
+    for field in url_fields:
+        if field in cleaned and isinstance(cleaned[field], str):
+            val = cleaned[field].strip()
+            if dangerous_re.match(val):
+                cleaned[field] = ''
+    return cleaned
 
 from .models import (
     Profile, About, Skill, Experience, Certification,
@@ -55,6 +88,7 @@ def get_settings():
 class LoginView(APIView):
     """POST /api/auth/login/ — Authenticate and return JWT tokens."""
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
@@ -104,7 +138,7 @@ class LogoutView(APIView):
 
 class MeView(APIView):
     """GET /api/auth/me/ — Get current authenticated user info."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         return Response(UserSerializer(request.user).data)
@@ -112,7 +146,7 @@ class MeView(APIView):
 
 class ChangeCredentialsView(APIView):
     """POST /api/auth/change-credentials/ — Update admin username and/or password."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def post(self, request):
         user = request.user
@@ -132,8 +166,12 @@ class ChangeCredentialsView(APIView):
             user.username = new_username
 
         if new_password:
-            if len(new_password) < 4:
-                return Response({'error': 'New password must be at least 4 characters.'}, status=status.HTTP_400_BAD_REQUEST)
+            if len(new_password) < 8:
+                return Response({'error': 'New password must be at least 8 characters.'}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                validate_password(new_password, user=user)
+            except ValidationError as exc:
+                return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
             user.set_password(new_password)
 
         user.save()
@@ -210,7 +248,7 @@ def _compute_portfolio_version():
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
-@throttle_classes([])
+@throttle_classes([VersionPollRateThrottle])
 def portfolio_version(request):
     """
     GET /api/portfolio/version/
@@ -220,13 +258,14 @@ def portfolio_version(request):
         response = Response({'version': _compute_portfolio_version()})
         response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return response
-    except Exception as e:
-        return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    except Exception:
+        logger.exception('Error computing portfolio version')
+        return Response({'error': 'Unable to check portfolio updates.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
-@throttle_classes([])
+@throttle_classes([PortfolioFetchRateThrottle])
 def public_portfolio(request):
     """
     GET /api/portfolio/
@@ -269,8 +308,9 @@ def public_portfolio(request):
         response = Response(data)
         response['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return response
-    except Exception as e:
-        return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    except Exception:
+        logger.exception('Error loading public portfolio')
+        return Response({'error': 'Unable to load portfolio data.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['GET'])
@@ -284,7 +324,8 @@ def public_resume(request):
     3. Fallback to bundled PDF file in frontend/public.
     """
     profile = get_profile()
-    filename = getattr(profile, 'resume_filename', '') or 'Muthu_Selvam_Resume.pdf'
+    raw_name = getattr(profile, 'resume_filename', '') or 'Muthu_Selvam_Resume.pdf'
+    filename = os.path.basename(raw_name).replace('"', '').replace('\r', '').replace('\n', '').strip() or 'Muthu_Selvam_Resume.pdf'
 
     # 1. From database base64 (most resilient, works on Render even after restart)
     if profile.resume_data:
@@ -294,7 +335,7 @@ def public_resume(request):
             response['Content-Disposition'] = f'inline; filename="{filename}"'
             return response
         except Exception as e:
-            print('Error streaming resume from DB:', e)
+            logger.warning('Error streaming resume from DB: %s', e)
 
     # 2. From file storage
     if profile.resume_file:
@@ -304,7 +345,7 @@ def public_resume(request):
                 response['Content-Disposition'] = f'inline; filename="{filename}"'
                 return response
         except Exception as e:
-            print('Error streaming resume file:', e)
+            logger.warning('Error streaming resume file: %s', e)
 
     # 3. Fallback to bundled resume file in frontend/public or backend static
     fallback_paths = [
@@ -323,7 +364,7 @@ def public_resume(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
-@throttle_classes([AnonRateThrottle])
+@throttle_classes([ContactRateThrottle])
 def submit_message(request):
     """POST /api/contact/ — Submit a contact form message with XSS sanitization and rate limiting."""
     data = dict(request.data) if hasattr(request.data, 'items') else {}
@@ -352,7 +393,7 @@ def submit_message(request):
 
 class AdminProfileView(APIView):
     """GET/PUT /api/admin/profile/ — Manage profile & hero content."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         profile = get_profile()
@@ -360,14 +401,20 @@ class AdminProfileView(APIView):
 
     def put(self, request):
         profile = get_profile()
-        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        data = _strip_dangerous_urls(
+            request.data,
+            ['button1_url', 'button2_url', 'resume_url', 'profile_image_url', 'profile_image']
+        )
 
         # Only modify resume fields when explicitly included in the request payload
         # (prevents partial updates from HeroTab from wiping uploaded resumes!)
         has_resume_key = 'resume_url' in data
         clear_resume = bool(data.pop('clear_resume', False))
         raw_resume = data.get('resume_url') if has_resume_key else None
-        resume_filename = data.get('resume_filename') or getattr(profile, 'resume_filename', '') or 'Muthu_Selvam_Resume.pdf'
+        raw_resume_name = data.get('resume_filename') or getattr(profile, 'resume_filename', '') or 'Muthu_Selvam_Resume.pdf'
+        resume_filename = os.path.basename(str(raw_resume_name)).replace('"', '').strip() or 'Muthu_Selvam_Resume.pdf'
+        if 'resume_filename' in data:
+            data['resume_filename'] = resume_filename
 
         if isinstance(raw_resume, str) and raw_resume.startswith('data:'):
             try:
@@ -402,9 +449,9 @@ class AdminProfileView(APIView):
                         with open(frontend_public / 'Muthu Selvam(RESUME).pdf', 'wb') as f:
                             f.write(decoded_file)
                 except Exception as ex:
-                    print('Note: Could not copy to frontend/public:', ex)
+                    logger.warning('Could not copy resume to frontend/public: %s', ex)
             except Exception as e:
-                print('Error decoding resume base64:', e)
+                logger.warning('Error decoding resume base64: %s', e)
         elif clear_resume or (has_resume_key and raw_resume == ''):
             profile.resume_file = None
             profile.resume_data = ''
@@ -446,10 +493,11 @@ class AdminProfileView(APIView):
             # Handle resume file upload
             if 'resume_file_upload' in request.FILES:
                 f = request.FILES['resume_file_upload']
+                safe_name = os.path.basename(f.name) or 'Muthu_Selvam_Resume.pdf'
                 file_bytes = f.read()
                 profile.resume_data = base64.b64encode(file_bytes).decode('utf-8')
-                profile.resume_filename = f.name
-                profile.resume_file.save(f.name, ContentFile(file_bytes), save=True)
+                profile.resume_filename = safe_name
+                profile.resume_file.save(safe_name, ContentFile(file_bytes), save=True)
                 profile.resume_url = '/api/resume/'
                 profile.button2_url = '/api/resume/'
                 profile.save()
@@ -464,7 +512,7 @@ class AdminProfileView(APIView):
 
 class AdminAboutView(APIView):
     """GET/PUT /api/admin/about/"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         return Response(AboutSerializer(get_about()).data)
@@ -484,7 +532,7 @@ class AdminAboutView(APIView):
 
 class AdminSkillListView(APIView):
     """GET /api/admin/skills/ — List all | POST — Add skill"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         skills = Skill.objects.all().order_by('display_order', 'name')
@@ -500,7 +548,7 @@ class AdminSkillListView(APIView):
 
 class AdminSkillDetailView(APIView):
     """GET/PUT/DELETE /api/admin/skills/{id}/"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -537,7 +585,7 @@ class AdminSkillDetailView(APIView):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class AdminExperienceListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         exps = Experience.objects.all().order_by('display_order')
@@ -556,7 +604,7 @@ class AdminExperienceListView(APIView):
 
 
 class AdminExperienceDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -591,14 +639,14 @@ class AdminExperienceDetailView(APIView):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def _clean_optional_urls(request_data, url_fields):
-    """Normalize placeholder '#' and scheme-less URLs so URLField validation succeeds reliably."""
-    cleaned = request_data.copy() if hasattr(request_data, 'copy') else dict(request_data)
+    """Strip unsafe URI schemes and normalize placeholder '#' / scheme-less URLs."""
+    cleaned = _strip_dangerous_urls(request_data, url_fields)
     for field in url_fields:
         if field in cleaned and isinstance(cleaned[field], str):
             val = cleaned[field].strip()
             if val in ('#', ''):
                 cleaned[field] = ''
-            elif not re.match(r'^(https?://|mailto:|/)', val, flags=re.IGNORECASE):
+            elif not re.match(r'^(https?://|mailto:|tel:|/)', val, flags=re.IGNORECASE):
                 cleaned[field] = f'https://{val}'
             else:
                 cleaned[field] = val
@@ -606,14 +654,15 @@ def _clean_optional_urls(request_data, url_fields):
 
 
 class AdminCertListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         certs = Certification.objects.all().order_by('display_order')
         return Response(CertificationSerializer(certs, many=True, context={'request': request}).data)
 
     def post(self, request):
-        data = _clean_optional_urls(request.data, ['credential_url'])
+        data = _strip_dangerous_urls(request.data, ['certificate_image_data', 'certificate_image'])
+        data = _clean_optional_urls(data, ['credential_url'])
         serializer = CertificationSerializer(data=data, context={'request': request})
         if serializer.is_valid():
             cert = serializer.save()
@@ -626,7 +675,7 @@ class AdminCertListView(APIView):
 
 
 class AdminCertDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -645,7 +694,8 @@ class AdminCertDetailView(APIView):
             cert.certificate_image_data = ''
             cert.save()
 
-        data = _clean_optional_urls(request.data, ['credential_url'])
+        data = _strip_dangerous_urls(request.data, ['certificate_image_data', 'certificate_image'])
+        data = _clean_optional_urls(data, ['credential_url'])
         serializer = CertificationSerializer(cert, data=data, partial=True,
                                               context={'request': request})
         if serializer.is_valid():
@@ -669,14 +719,15 @@ class AdminCertDetailView(APIView):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class AdminProjectListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         projects = Project.objects.all().order_by('display_order', '-created_at')
         return Response(ProjectSerializer(projects, many=True, context={'request': request}).data)
 
     def post(self, request):
-        data = _clean_optional_urls(request.data, ['github_url', 'live_demo_url'])
+        data = _strip_dangerous_urls(request.data, ['project_image_url', 'project_image'])
+        data = _clean_optional_urls(data, ['github_url', 'live_demo_url'])
         serializer = ProjectSerializer(data=data, context={'request': request})
         if serializer.is_valid():
             proj = serializer.save()
@@ -689,7 +740,7 @@ class AdminProjectListView(APIView):
 
 
 class AdminProjectDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -708,7 +759,8 @@ class AdminProjectDetailView(APIView):
             proj.project_image_url = ''
             proj.save()
 
-        data = _clean_optional_urls(request.data, ['github_url', 'live_demo_url'])
+        data = _strip_dangerous_urls(request.data, ['project_image_url', 'project_image'])
+        data = _clean_optional_urls(data, ['github_url', 'live_demo_url'])
         serializer = ProjectSerializer(proj, data=data, partial=True,
                                         context={'request': request})
         if serializer.is_valid():
@@ -733,7 +785,7 @@ class AdminProjectDetailView(APIView):
 
 class AdminMessageListView(APIView):
     """GET /api/admin/messages/ — View all contact messages. Admin only."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         filter_type = request.query_params.get('filter', 'all')
@@ -746,7 +798,7 @@ class AdminMessageListView(APIView):
 
 
 class AdminMessageDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -770,9 +822,9 @@ class AdminMessageDetailView(APIView):
         if not msg:
             return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
         if 'is_read' in request.data:
-            msg.is_read = request.data['is_read']
+            msg.is_read = bool(request.data['is_read'])
         if 'is_starred' in request.data:
-            msg.is_starred = request.data['is_starred']
+            msg.is_starred = bool(request.data['is_starred'])
         msg.save()
         return Response(MessageSerializer(msg).data)
 
@@ -789,14 +841,15 @@ class AdminMessageDetailView(APIView):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class AdminSocialListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         links = SocialLink.objects.all().order_by('display_order')
         return Response(SocialLinkSerializer(links, many=True).data)
 
     def post(self, request):
-        serializer = SocialLinkSerializer(data=request.data)
+        data = _strip_dangerous_urls(request.data, ['url'])
+        serializer = SocialLinkSerializer(data=data)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -804,7 +857,7 @@ class AdminSocialListView(APIView):
 
 
 class AdminSocialDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get_object(self, pk):
         try:
@@ -816,7 +869,8 @@ class AdminSocialDetailView(APIView):
         link = self.get_object(pk)
         if not link:
             return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
-        serializer = SocialLinkSerializer(link, data=request.data, partial=True)
+        data = _strip_dangerous_urls(request.data, ['url'])
+        serializer = SocialLinkSerializer(link, data=data, partial=True)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data)
@@ -836,7 +890,7 @@ class AdminSocialDetailView(APIView):
 
 class AdminSettingsView(APIView):
     """GET/PUT /api/admin/settings/ — Theme & section visibility."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdminUser]
 
     def get(self, request):
         return Response(SiteSettingsSerializer(get_settings()).data)
@@ -855,7 +909,7 @@ class AdminSettingsView(APIView):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdminUser])
 def admin_stats(request):
     """GET /api/admin/stats/ — Dashboard summary counts."""
     return Response({

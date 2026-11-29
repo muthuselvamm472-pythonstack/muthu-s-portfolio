@@ -17,19 +17,23 @@ export const CertificationsSection = () => {
     const imgSrc = cert.certificateImg;
     if (!imgSrc) return;
 
-    // If it's a data URL (uploaded file), open in a new tab via blob
-    if (imgSrc.startsWith('data:')) {
+    // If it's a safe image data URL (uploaded file), open in a new tab via blob
+    if (/^data:image\//i.test(imgSrc)) {
       fetch(imgSrc)
         .then((res) => res.blob())
         .then((blob) => {
           const blobUrl = URL.createObjectURL(blob);
-          const win = window.open(blobUrl, '_blank');
+          const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
           if (!win) {
             // Fallback: show lightbox if popup was blocked
             setLightboxImg(imgSrc);
           }
         })
         .catch(() => setLightboxImg(imgSrc));
+      return;
+    }
+
+    if (/^(javascript|vbscript|data\s*:\s*text\/html)\s*:/i.test(imgSrc)) {
       return;
     }
 

@@ -1,3 +1,6 @@
+import re
+from django.conf import settings
+from django.core.cache import cache
 from django.test import TestCase
 from django.contrib.auth.models import User
 from rest_framework.test import APIClient
@@ -156,4 +159,79 @@ class PortfolioAPITests(TestCase):
         v2_res = self.client.get('/api/portfolio/version/')
         self.assertEqual(v2_res.status_code, status.HTTP_200_OK)
         self.assertNotEqual(v1, v2_res.data['version'])
+
+    def test_non_staff_user_forbidden_from_admin_endpoints(self):
+        """Non-staff users must be rejected with 403 on admin endpoints."""
+        regular_user = User.objects.create_user(
+            username='viewer',
+            email='viewer@example.com',
+            password='StrongPassword99!'
+        )
+        self.client.force_authenticate(user=regular_user)
+        for endpoint in ['/api/admin/profile/', '/api/admin/skills/', '/api/auth/me/']:
+            res = self.client.get(endpoint)
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_change_credentials_rejects_weak_password(self):
+        """POST /api/auth/change-credentials/ enforces Django password strength validation."""
+        self.client.force_authenticate(user=self.admin_user)
+        res = self.client.post('/api/auth/change-credentials/', {
+            'current_password': 'Password123!',
+            'new_username': 'testadmin',
+            'new_password': '123',
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_dangerous_javascript_urls_stripped_on_admin_save(self):
+        """Admin endpoints must never persist javascript: URIs."""
+        self.client.force_authenticate(user=self.admin_user)
+        # Optional text URL field (blank=True) strips unsafe URI to ''
+        prof_img_res = self.client.put('/api/admin/profile/', {
+            'profile_image_url': 'javascript:alert(1)',
+        }, format='json')
+        self.assertEqual(prof_img_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(Profile.objects.first().profile_image_url, '')
+
+        # Required button1_url (blank=False) strips unsafe URI and fails validation cleanly rather than saving it
+        prof_btn_res = self.client.put('/api/admin/profile/', {
+            'button1_url': 'javascript:alert(1)',
+        }, format='json')
+        self.assertEqual(prof_btn_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertNotIn('javascript:', Profile.objects.first().button1_url.lower())
+
+        # Optional URLField on Project strips unsafe URI cleanly
+        proj_res = self.client.post('/api/admin/projects/', {
+            'title': 'Safe Project',
+            'github_url': 'javascript:alert(1)',
+            'live_demo_url': 'https://example.com',
+            'display_order': 1,
+        }, format='json')
+        self.assertEqual(proj_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Project.objects.get(title='Safe Project').github_url, '')
+
+    def test_contact_rate_limit_enforces_five_per_minute(self):
+        """POST /api/contact/ enforces the 5/minute contact throttle scope."""
+        cache.clear()
+        try:
+            payload = {
+                'name': 'Visitor',
+                'email': 'visitor@example.com',
+                'subject': 'Hello',
+                'message': 'Testing rate limit protection.',
+            }
+            for _ in range(5):
+                res = self.client.post('/api/contact/', payload, format='json')
+                self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+            blocked = self.client.post('/api/contact/', payload, format='json')
+            self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        finally:
+            cache.clear()
+
+    def test_cors_wildcard_vercel_blocked_and_own_project_allowed(self):
+        """CORS regex must match only muthu-s-portfolio Vercel deployments, not arbitrary vercel.app subdomains."""
+        patterns = [re.compile(p) for p in settings.CORS_ALLOWED_ORIGIN_REGEXES]
+        self.assertTrue(any(p.match('https://muthu-s-portfolio.vercel.app') for p in patterns))
+        self.assertTrue(any(p.match('https://muthu-s-portfolio-git-main-preview.vercel.app') for p in patterns))
+        self.assertFalse(any(p.match('https://evil-attacker.vercel.app') for p in patterns))
+
 

@@ -42,4 +42,4 @@ class Command(BaseCommand):
         user.is_superuser = True
         user.save()
 
-        self.stdout.write(self.style.SUCCESS(f'[SUCCESS] Admin credentials set successfully! Username: "{username}", Password: "{password}"'))
+        self.stdout.write(self.style.SUCCESS(f'[SUCCESS] Admin credentials updated for user "{username}".'))

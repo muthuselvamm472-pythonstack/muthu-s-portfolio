@@ -1,3 +1,4 @@
+import os
 from django.core.management.base import BaseCommand
 from django.contrib.auth.models import User
 from api.models import (
@@ -6,28 +7,22 @@ from api.models import (
 )
 
 class Command(BaseCommand):
-    help = 'Seeds initial portfolio data and creates admin user if missing'
+    help = 'Seeds initial portfolio data and optionally creates initial admin if env vars are provided'
 
     def handle(self, *args, **options):
-        # 1. Superuser / Admin User
-        admin_user, created = User.objects.get_or_create(username='admin')
-        if created:
-            admin_user.set_password('admin123')
-            admin_user.is_staff = True
-            admin_user.is_superuser = True
-            admin_user.email = 'muthuselvamm472@gmail.com'
-            admin_user.save()
-            self.stdout.write(self.style.SUCCESS('Created superuser "admin" with password "admin123"'))
-
-        # Also create muthu user if desired
-        muthu_user, m_created = User.objects.get_or_create(username='muthu')
-        if m_created:
-            muthu_user.set_password('muthu2026')
-            muthu_user.is_staff = True
-            muthu_user.is_superuser = True
-            muthu_user.email = 'muthuselvamm472@gmail.com'
-            muthu_user.save()
-            self.stdout.write(self.style.SUCCESS('Created superuser "muthu" with password "muthu2026"'))
+        # 1. Optional Admin User via explicit environment variables (never hardcode default passwords)
+        seed_username = os.environ.get('DJANGO_SEED_ADMIN_USERNAME', '').strip()
+        seed_password = os.environ.get('DJANGO_SEED_ADMIN_PASSWORD', '').strip()
+        if seed_username and seed_password:
+            admin_user, created = User.objects.get_or_create(username=seed_username)
+            if created:
+                admin_user.set_password(seed_password)
+                admin_user.is_staff = True
+                admin_user.is_superuser = True
+                admin_user.save()
+                self.stdout.write(self.style.SUCCESS(f'Created superuser "{seed_username}" from environment variables'))
+        elif not User.objects.filter(is_superuser=True).exists():
+            self.stdout.write(self.style.WARNING('No superuser found. Run: python manage.py set_admin_credentials <user> <password>'))
 
         # 2. Profile — use get_or_create to protect user admin edits from being overwritten on deploy
         Profile.objects.get_or_create(

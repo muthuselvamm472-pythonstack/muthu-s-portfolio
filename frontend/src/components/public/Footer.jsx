@@ -1,5 +1,6 @@
 import React from 'react';
 import { usePortfolio } from '../../context/PortfolioContext';
+import { safeHref } from '../../apiConfig';
 import { SocialIcon } from '../common/SocialIcon';
 
 export const Footer = () => {
@@ -37,7 +38,7 @@ export const Footer = () => {
 
         <div className="footer-links">
           {socialLinks.map((link, i) => (
-            <a key={link.id || i} href={link.url} target="_blank" rel="noreferrer" className="social-link-item">
+            <a key={link.id || i} href={safeHref(link.url)} target="_blank" rel="noreferrer" className="social-link-item">
               <SocialIcon platform={link.platform} size={16} />
               <span>{link.platform}</span>
             </a>

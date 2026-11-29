@@ -5,6 +5,7 @@ import { Badge } from '../common/Badge';
 import { ScrollReveal } from '../common/ScrollReveal';
 import { FormattedText } from '../common/FormattedText';
 import { usePortfolio } from '../../context/PortfolioContext';
+import { safeHref } from '../../apiConfig';
 import { Github, ExternalLink, Folder } from 'lucide-react';
 
 export const ProjectsSection = () => {
@@ -46,12 +47,12 @@ export const ProjectsSection = () => {
 
                 <div className="project-links">
                   {project.githubUrl && project.githubUrl !== '#' && (
-                    <Button href={project.githubUrl} target="_blank" rel="noreferrer" variant="secondary" className="project-btn">
+                    <Button href={safeHref(project.githubUrl)} target="_blank" rel="noreferrer" variant="secondary" className="project-btn">
                       <Github size={20} className="project-github-icon" /> GitHub
                     </Button>
                   )}
                   {project.liveDemoUrl && project.liveDemoUrl !== '#' && (
-                    <Button href={project.liveDemoUrl} target="_blank" rel="noreferrer" variant="primary" className="project-btn">
+                    <Button href={safeHref(project.liveDemoUrl)} target="_blank" rel="noreferrer" variant="primary" className="project-btn">
                       <ExternalLink size={20} className="project-demo-icon" /> Live Demo
                     </Button>
                   )}
@@ -84,12 +85,12 @@ export const ProjectsSection = () => {
                       <Folder size={24} color="var(--primary-color)" />
                       <div className="secondary-project-actions" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
                         {project.githubUrl && project.githubUrl !== '#' && (
-                          <a href={project.githubUrl} target="_blank" rel="noreferrer" className="secondary-project-icon-link" aria-label="GitHub Repository">
+                          <a href={safeHref(project.githubUrl)} target="_blank" rel="noreferrer" className="secondary-project-icon-link" aria-label="GitHub Repository">
                             <Github size={22} className="project-github-icon" />
                           </a>
                         )}
                         {project.liveDemoUrl && project.liveDemoUrl !== '#' && (
-                          <a href={project.liveDemoUrl} target="_blank" rel="noreferrer" className="secondary-project-icon-link" aria-label="Live Demo">
+                          <a href={safeHref(project.liveDemoUrl)} target="_blank" rel="noreferrer" className="secondary-project-icon-link" aria-label="Live Demo">
                             <ExternalLink size={22} className="project-demo-icon" />
                           </a>
                         )}

@@ -12,7 +12,10 @@ backend/__pycache__/
 backend/api/__pycache__/
 backend/portfolio_backend/__pycache__/
 *.sqlite3
+*.sqlite
+*.db
 backend/db.sqlite3
+backend/muthu_portfolio.db
 
 # Environment & Build outputs
 .env
