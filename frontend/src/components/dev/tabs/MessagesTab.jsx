@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Mail, Star, Trash2, Eye, X, Calendar, User, Inbox, AlertCircle } from 'lucide-react';
+import { Mail, Star, Trash2, Eye, Calendar, User, Inbox, AlertCircle } from 'lucide-react';
 import { usePortfolio } from '../../../context/PortfolioContext';
 import { ConfirmModal } from '../../common/ConfirmModal';
+import { AdminModal, syncDeleteWithToast } from '../../common/AdminModal';
 
 export const MessagesTab = ({ showToast }) => {
   const { messages, fetchMessages, markMessageRead, deleteMessage } = usePortfolio();
@@ -49,14 +50,17 @@ export const MessagesTab = ({ showToast }) => {
   };
 
   const confirmDelete = async () => {
-    if (deleteTarget) {
-      const targetId = deleteTarget.id;
-      setLocalMessages(prev => prev.filter(m => String(m.id) !== String(targetId)));
-      if (selectedMsg && String(selectedMsg.id) === String(targetId)) setSelectedMsg(null);
-      await deleteMessage(targetId);
-      showToast('Message deleted', 'info');
-      setDeleteTarget(null);
-    }
+    const target = deleteTarget;
+    if (!target) return;
+    const targetId = target.id;
+    setDeleteTarget(null);
+    setLocalMessages(prev => prev.filter(m => String(m.id) !== String(targetId)));
+    if (selectedMsg && String(selectedMsg.id) === String(targetId)) setSelectedMsg(null);
+    await syncDeleteWithToast(
+      () => deleteMessage(targetId),
+      showToast,
+      'Message deleted'
+    );
   };
 
   return (
@@ -163,53 +167,50 @@ export const MessagesTab = ({ showToast }) => {
       </div>
 
       {/* Message Modal */}
-      {selectedMsg && (
-        <div className="modal-backdrop">
-          <div className="modal-box">
-            <div className="modal-header">
-              <h3>Message Details</h3>
-              <button onClick={() => setSelectedMsg(null)} className="btn-icon">
-                <X size={18} />
+      <AdminModal
+        isOpen={!!selectedMsg}
+        title="Message Details"
+        onClose={() => setSelectedMsg(null)}
+      >
+        {selectedMsg && (
+          <div className="modal-body">
+            <div className="msg-detail-header">
+              <div className="flex-center gap-2">
+                <User size={18} />
+                <div>
+                  <strong>{selectedMsg.name}</strong>
+                  <div className="text-muted">{selectedMsg.email}</div>
+                </div>
+              </div>
+              <div className="text-muted flex-center gap-1">
+                <Calendar size={14} />
+                {new Date(selectedMsg.received_at || selectedMsg.created_at || Date.now()).toLocaleString()}
+              </div>
+            </div>
+
+            <div className="msg-subject-box margin-top">
+              <strong>Subject:</strong> {selectedMsg.subject || 'No Subject'}
+            </div>
+
+            <div className="msg-body-box margin-top">
+              <p>{selectedMsg.message}</p>
+            </div>
+
+            <div className="modal-actions margin-top">
+              <button
+                type="button"
+                onClick={() => promptDelete(selectedMsg.id, selectedMsg.name)}
+                className="btn btn-danger flex-center gap-1"
+              >
+                <Trash2 size={16} /> Delete Message
+              </button>
+              <button type="button" onClick={() => setSelectedMsg(null)} className="btn btn-secondary">
+                Close
               </button>
             </div>
-            <div className="modal-body">
-              <div className="msg-detail-header">
-                <div className="flex-center gap-2">
-                  <User size={18} />
-                  <div>
-                    <strong>{selectedMsg.name}</strong>
-                    <div className="text-muted">{selectedMsg.email}</div>
-                  </div>
-                </div>
-                <div className="text-muted flex-center gap-1">
-                  <Calendar size={14} />
-                  {new Date(selectedMsg.received_at || selectedMsg.created_at || Date.now()).toLocaleString()}
-                </div>
-              </div>
-
-              <div className="msg-subject-box margin-top">
-                <strong>Subject:</strong> {selectedMsg.subject || 'No Subject'}
-              </div>
-
-              <div className="msg-body-box margin-top">
-                <p>{selectedMsg.message}</p>
-              </div>
-
-              <div className="modal-actions margin-top">
-                <button
-                  onClick={() => promptDelete(selectedMsg.id, selectedMsg.name)}
-                  className="btn btn-danger flex-center gap-1"
-                >
-                  <Trash2 size={16} /> Delete Message
-                </button>
-                <button onClick={() => setSelectedMsg(null)} className="btn btn-secondary">
-                  Close
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </AdminModal>
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal

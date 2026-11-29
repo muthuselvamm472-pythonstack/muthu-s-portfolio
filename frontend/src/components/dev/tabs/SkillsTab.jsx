@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, Edit2, Trash2, Save, X, Eye, EyeOff } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, Eye, EyeOff } from 'lucide-react';
 import { ConfirmModal } from '../../common/ConfirmModal';
+import { AdminModal, syncSaveWithToast, syncDeleteWithToast } from '../../common/AdminModal';
 
 export const SkillsTab = ({ data, addSkill, updateSkill, deleteSkill, showToast }) => {
   const skills = data.skills || [];
@@ -40,17 +41,21 @@ export const SkillsTab = ({ data, addSkill, updateSkill, deleteSkill, showToast 
     setModalOpen(true);
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingItem(null);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const res = editingItem
-      ? await updateSkill(editingItem.id, form)
-      : await addSkill(form);
-    setModalOpen(false);
-    if (res && res.ok) {
-      showToast(editingItem ? 'Skill updated & synced to Cloud!' : 'New skill added & synced to Cloud!', 'success');
-    } else {
-      showToast(`Saved locally — pending Cloud Sync (${res?.error || 'Offline'})`, 'warning');
-    }
+    const targetId = editingItem?.id;
+    const payload = { ...form };
+    closeModal();
+    await syncSaveWithToast(
+      () => (targetId ? updateSkill(targetId, payload) : addSkill(payload)),
+      showToast,
+      { isEditing: !!targetId, label: 'Skill', lowerLabel: 'skill' }
+    );
   };
 
   const promptDelete = (id, name) => {
@@ -58,11 +63,14 @@ export const SkillsTab = ({ data, addSkill, updateSkill, deleteSkill, showToast 
   };
 
   const confirmDelete = async () => {
-    if (deleteTarget) {
-      await deleteSkill(deleteTarget.id);
-      showToast(`Skill "${deleteTarget.name || 'Item'}" deleted`, 'info');
-      setDeleteTarget(null);
-    }
+    const target = deleteTarget;
+    if (!target) return;
+    setDeleteTarget(null);
+    await syncDeleteWithToast(
+      () => deleteSkill(target.id),
+      showToast,
+      `Skill "${target.name || 'Item'}" deleted`
+    );
   };
 
   const toggleVisibility = async (item) => {
@@ -133,77 +141,71 @@ export const SkillsTab = ({ data, addSkill, updateSkill, deleteSkill, showToast 
       </div>
 
       {/* Edit / Add Modal */}
-      {modalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-box">
-            <div className="modal-header">
-              <h3>{editingItem ? 'Edit Skill' : 'Add New Skill'}</h3>
-              <button onClick={() => setModalOpen(false)} className="btn-icon">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleSubmit} className="modal-body">
-              <div className="form-group">
-                <label>Skill Name</label>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="e.g. Python, Django, React.js, SQL"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Category</label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value })}
-                >
-                  <option value="Programming">Programming</option>
-                  <option value="Frontend">Frontend</option>
-                  <option value="Backend">Backend</option>
-                  <option value="Database">Database</option>
-                  <option value="Tools">Tools</option>
-                  <option value="Other">Other</option>
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label>Display Order (Numbers Only)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={form.order}
-                  onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
-                  placeholder="e.g. 1"
-                />
-              </div>
-
-              <div className="toggle-switch-wrapper">
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={form.isVisible}
-                    onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-                <span>Visible on Website</span>
-              </div>
-
-              <div className="modal-actions">
-                <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary">
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary flex-center gap-2">
-                  <Save size={16} /> Save Skill
-                </button>
-              </div>
-            </form>
+      <AdminModal
+        isOpen={modalOpen}
+        title={editingItem ? 'Edit Skill' : 'Add New Skill'}
+        onClose={closeModal}
+      >
+        <form onSubmit={handleSubmit} className="modal-body">
+          <div className="form-group">
+            <label>Skill Name</label>
+            <input
+              type="text"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="e.g. Python, Django, React.js, SQL"
+              required
+            />
           </div>
-        </div>
-      )}
+
+          <div className="form-group">
+            <label>Category</label>
+            <select
+              value={form.category}
+              onChange={(e) => setForm({ ...form, category: e.target.value })}
+            >
+              <option value="Programming">Programming</option>
+              <option value="Frontend">Frontend</option>
+              <option value="Backend">Backend</option>
+              <option value="Database">Database</option>
+              <option value="Tools">Tools</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label>Display Order (Numbers Only)</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={form.order}
+              onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
+              placeholder="e.g. 1"
+            />
+          </div>
+
+          <div className="toggle-switch-wrapper">
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={form.isVisible}
+                onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
+              />
+              <span className="toggle-slider" />
+            </label>
+            <span>Visible on Website</span>
+          </div>
+
+          <div className="modal-actions">
+            <button type="button" onClick={closeModal} className="btn btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary flex-center gap-2">
+              <Save size={16} /> Save Skill
+            </button>
+          </div>
+        </form>
+      </AdminModal>
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal

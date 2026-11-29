@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Plus, Edit2, Trash2, Save, X, ExternalLink, Eye, EyeOff } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, ExternalLink, Eye, EyeOff } from 'lucide-react';
 import { SocialIcon } from '../../common/SocialIcon';
 import { ConfirmModal } from '../../common/ConfirmModal';
+import { AdminModal, syncSaveWithToast, syncDeleteWithToast } from '../../common/AdminModal';
 
 export const SocialLinksTab = ({ data, addSocialLink, updateSocialLink, deleteSocialLink, showToast }) => {
   const links = data.socialLinks || [];
@@ -53,20 +54,22 @@ export const SocialLinksTab = ({ data, addSocialLink, updateSocialLink, deleteSo
     setModalOpen(true);
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingItem(null);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const targetId = editingItem?.id;
     const finalPlatform = form.platform === 'Other' && customPlatform.trim() ? customPlatform.trim() : form.platform;
     const payload = { ...form, platform: finalPlatform };
-
-    const res = editingItem
-      ? await updateSocialLink(editingItem.id, payload)
-      : await addSocialLink(payload);
-    setModalOpen(false);
-    if (res && res.ok) {
-      showToast(editingItem ? 'Social link updated & synced to Cloud!' : 'New social link added & synced to Cloud!', 'success');
-    } else {
-      showToast(`Saved locally — pending Cloud Sync (${res?.error || 'Offline'})`, 'warning');
-    }
+    closeModal();
+    await syncSaveWithToast(
+      () => (targetId ? updateSocialLink(targetId, payload) : addSocialLink(payload)),
+      showToast,
+      { isEditing: !!targetId, label: 'Social link', lowerLabel: 'social link' }
+    );
   };
 
   const promptDelete = (id, platform) => {
@@ -74,11 +77,14 @@ export const SocialLinksTab = ({ data, addSocialLink, updateSocialLink, deleteSo
   };
 
   const confirmDelete = async () => {
-    if (deleteTarget) {
-      await deleteSocialLink(deleteTarget.id);
-      showToast(`Social link "${deleteTarget.platform || 'Item'}" deleted`, 'info');
-      setDeleteTarget(null);
-    }
+    const target = deleteTarget;
+    if (!target) return;
+    setDeleteTarget(null);
+    await syncDeleteWithToast(
+      () => deleteSocialLink(target.id),
+      showToast,
+      `Social link "${target.platform || 'Item'}" deleted`
+    );
   };
 
   const toggleVisibility = async (item) => {
@@ -158,93 +164,87 @@ export const SocialLinksTab = ({ data, addSocialLink, updateSocialLink, deleteSo
       </div>
 
       {/* Edit / Add Modal */}
-      {modalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-box">
-            <div className="modal-header">
-              <h3>{editingItem ? 'Edit Social Link' : 'Add Social Link'}</h3>
-              <button onClick={() => setModalOpen(false)} className="btn-icon">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleSubmit} className="modal-body">
-              <div className="form-group">
-                <label>Platform Name</label>
-                <select
-                  value={form.platform}
-                  onChange={(e) => setForm({ ...form, platform: e.target.value })}
-                >
-                  <option value="GitHub">GitHub</option>
-                  <option value="LinkedIn">LinkedIn</option>
-                  <option value="Email">Email</option>
-                  <option value="YouTube">YouTube</option>
-                  <option value="LeetCode">LeetCode</option>
-                  <option value="HackerRank">HackerRank</option>
-                  <option value="Twitter">Twitter / X</option>
-                  <option value="Instagram">Instagram</option>
-                  <option value="Other">Other (Custom)</option>
-                </select>
-              </div>
-
-              {form.platform === 'Other' && (
-                <div className="form-group">
-                  <label>Custom Platform Name</label>
-                  <input
-                    type="text"
-                    value={customPlatform}
-                    onChange={(e) => setCustomPlatform(e.target.value)}
-                    placeholder="e.g. Medium, Dev.to, Portfolio"
-                    required
-                  />
-                </div>
-              )}
-
-              <div className="form-group">
-                <label>URL / Destination Link</label>
-                <input
-                  type="text"
-                  value={form.url}
-                  onChange={(e) => setForm({ ...form, url: e.target.value })}
-                  placeholder="https://..."
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Display Order (Numbers Only)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={form.order}
-                  onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
-                  placeholder="e.g. 1"
-                />
-              </div>
-
-              <div className="toggle-switch-wrapper">
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={form.isVisible}
-                    onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-                <span>Visible on Website</span>
-              </div>
-
-              <div className="modal-actions">
-                <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary">
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary flex-center gap-2">
-                  <Save size={16} /> Save Link
-                </button>
-              </div>
-            </form>
+      <AdminModal
+        isOpen={modalOpen}
+        title={editingItem ? 'Edit Social Link' : 'Add Social Link'}
+        onClose={closeModal}
+      >
+        <form onSubmit={handleSubmit} className="modal-body">
+          <div className="form-group">
+            <label>Platform Name</label>
+            <select
+              value={form.platform}
+              onChange={(e) => setForm({ ...form, platform: e.target.value })}
+            >
+              <option value="GitHub">GitHub</option>
+              <option value="LinkedIn">LinkedIn</option>
+              <option value="Email">Email</option>
+              <option value="YouTube">YouTube</option>
+              <option value="LeetCode">LeetCode</option>
+              <option value="HackerRank">HackerRank</option>
+              <option value="Twitter">Twitter / X</option>
+              <option value="Instagram">Instagram</option>
+              <option value="Other">Other (Custom)</option>
+            </select>
           </div>
-        </div>
-      )}
+
+          {form.platform === 'Other' && (
+            <div className="form-group">
+              <label>Custom Platform Name</label>
+              <input
+                type="text"
+                value={customPlatform}
+                onChange={(e) => setCustomPlatform(e.target.value)}
+                placeholder="e.g. Medium, Dev.to, Portfolio"
+                required
+              />
+            </div>
+          )}
+
+          <div className="form-group">
+            <label>URL / Destination Link</label>
+            <input
+              type="text"
+              value={form.url}
+              onChange={(e) => setForm({ ...form, url: e.target.value })}
+              placeholder="https://..."
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Display Order (Numbers Only)</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={form.order}
+              onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
+              placeholder="e.g. 1"
+            />
+          </div>
+
+          <div className="toggle-switch-wrapper">
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={form.isVisible}
+                onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
+              />
+              <span className="toggle-slider" />
+            </label>
+            <span>Visible on Website</span>
+          </div>
+
+          <div className="modal-actions">
+            <button type="button" onClick={closeModal} className="btn btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary flex-center gap-2">
+              <Save size={16} /> Save Link
+            </button>
+          </div>
+        </form>
+      </AdminModal>
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal

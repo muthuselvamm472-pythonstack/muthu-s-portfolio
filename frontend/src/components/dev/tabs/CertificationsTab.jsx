@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, Edit2, Trash2, Save, X, Upload, ExternalLink, Image, Eye, EyeOff } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, Upload, ExternalLink, Image, Eye, EyeOff } from 'lucide-react';
 import { ConfirmModal } from '../../common/ConfirmModal';
+import { AdminModal, syncSaveWithToast, syncDeleteWithToast } from '../../common/AdminModal';
 
 export const CertificationsTab = ({ data, toggleSection, addCertification, updateCertification, deleteCertification, showToast }) => {
   const certs = data.certifications || [];
@@ -65,17 +66,21 @@ export const CertificationsTab = ({ data, toggleSection, addCertification, updat
     reader.readAsDataURL(file);
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingItem(null);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const res = editingItem
-      ? await updateCertification(editingItem.id, form)
-      : await addCertification(form);
-    setModalOpen(false);
-    if (res && res.ok) {
-      showToast(editingItem ? 'Certification updated & synced to Cloud!' : 'New certification added & synced to Cloud!', 'success');
-    } else {
-      showToast(`Saved locally — pending Cloud Sync (${res?.error || 'Offline'})`, 'warning');
-    }
+    const targetId = editingItem?.id;
+    const payload = { ...form };
+    closeModal();
+    await syncSaveWithToast(
+      () => (targetId ? updateCertification(targetId, payload) : addCertification(payload)),
+      showToast,
+      { isEditing: !!targetId, label: 'Certification', lowerLabel: 'certification' }
+    );
   };
 
   const promptDelete = (id, name) => {
@@ -83,11 +88,14 @@ export const CertificationsTab = ({ data, toggleSection, addCertification, updat
   };
 
   const confirmDelete = async () => {
-    if (deleteTarget) {
-      await deleteCertification(deleteTarget.id);
-      showToast(`Certification "${deleteTarget.name || 'Item'}" deleted`, 'info');
-      setDeleteTarget(null);
-    }
+    const target = deleteTarget;
+    if (!target) return;
+    setDeleteTarget(null);
+    await syncDeleteWithToast(
+      () => deleteCertification(target.id),
+      showToast,
+      `Certification "${target.name || 'Item'}" deleted`
+    );
   };
 
   const toggleVisibility = async (item) => {
@@ -190,124 +198,118 @@ export const CertificationsTab = ({ data, toggleSection, addCertification, updat
       </div>
 
       {/* Edit / Add Modal */}
-      {modalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-box">
-            <div className="modal-header">
-              <h3>{editingItem ? 'Edit Certification' : 'Add Certification'}</h3>
-              <button onClick={() => setModalOpen(false)} className="btn-icon">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleSubmit} className="modal-body">
-              <div className="form-group">
-                <label>Certification Title</label>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="e.g. Qspiders - Python Full Stack"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Issuing Organization</label>
-                <input
-                  type="text"
-                  value={form.organization}
-                  onChange={(e) => setForm({ ...form, organization: e.target.value })}
-                  placeholder="e.g. Qspiders Training Institute"
-                  required
-                />
-              </div>
-
-              <div className="form-grid-2">
-                <div className="form-group">
-                  <label>Issue Year / Date (Numbers Only)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={form.issueDate}
-                    onChange={(e) => setForm({ ...form, issueDate: e.target.value.replace(/[^0-9]/g, '') })}
-                    placeholder="e.g. 2025"
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label>Display Order (Numbers Only)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={form.order}
-                    onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
-                    placeholder="e.g. 1"
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label>Upload Certificate Image (Photos/Scans)</label>
-                <div className="file-upload-wrapper" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <label className="btn btn-secondary file-upload-btn" style={{ margin: 0, cursor: 'pointer' }}>
-                    <Upload size={16} /> Select Certificate Image
-                    <input type="file" accept="image/*" onChange={handleImageUpload} style={{ display: 'none' }} />
-                  </label>
-                  {form.certificateImg && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForm(prev => ({ ...prev, certificateImg: '' }));
-                        showToast('Certificate photo removed. Click "Save Certification" to confirm.', 'info');
-                      }}
-                      className="btn btn-outline btn-outline-danger flex-center gap-1"
-                      style={{ fontSize: '0.85rem', padding: '0.45rem 0.85rem' }}
-                    >
-                      <Trash2 size={14} /> Remove Photo
-                    </button>
-                  )}
-                </div>
-                {form.certificateImg && (
-                  <div className="img-preview-thumb margin-top" style={{ marginTop: '0.75rem' }}>
-                    <img src={form.certificateImg} alt="Certificate preview" style={{ maxHeight: '180px', borderRadius: '8px' }} />
-                  </div>
-                )}
-              </div>
-
-              <div className="form-group">
-                <label>Credential Website URL (Optional)</label>
-                <input
-                  type="text"
-                  value={form.credentialUrl}
-                  onChange={(e) => setForm({ ...form, credentialUrl: e.target.value })}
-                  placeholder="https://..."
-                />
-              </div>
-
-              <div className="toggle-switch-wrapper">
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={form.isVisible}
-                    onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-                <span>Visible on Website</span>
-              </div>
-
-              <div className="modal-actions">
-                <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary">
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary flex-center gap-2">
-                  <Save size={16} /> Save Certification
-                </button>
-              </div>
-            </form>
+      <AdminModal
+        isOpen={modalOpen}
+        title={editingItem ? 'Edit Certification' : 'Add Certification'}
+        onClose={closeModal}
+      >
+        <form onSubmit={handleSubmit} className="modal-body">
+          <div className="form-group">
+            <label>Certification Title</label>
+            <input
+              type="text"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="e.g. Qspiders - Python Full Stack"
+              required
+            />
           </div>
-        </div>
-      )}
+
+          <div className="form-group">
+            <label>Issuing Organization</label>
+            <input
+              type="text"
+              value={form.organization}
+              onChange={(e) => setForm({ ...form, organization: e.target.value })}
+              placeholder="e.g. Qspiders Training Institute"
+              required
+            />
+          </div>
+
+          <div className="form-grid-2">
+            <div className="form-group">
+              <label>Issue Year / Date (Numbers Only)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.issueDate}
+                onChange={(e) => setForm({ ...form, issueDate: e.target.value.replace(/[^0-9]/g, '') })}
+                placeholder="e.g. 2025"
+              />
+            </div>
+
+            <div className="form-group">
+              <label>Display Order (Numbers Only)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.order}
+                onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
+                placeholder="e.g. 1"
+              />
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label>Upload Certificate Image (Photos/Scans)</label>
+            <div className="file-upload-wrapper" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <label className="btn btn-secondary file-upload-btn" style={{ margin: 0, cursor: 'pointer' }}>
+                <Upload size={16} /> Select Certificate Image
+                <input type="file" accept="image/*" onChange={handleImageUpload} style={{ display: 'none' }} />
+              </label>
+              {form.certificateImg && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm(prev => ({ ...prev, certificateImg: '' }));
+                    showToast('Certificate photo removed. Click "Save Certification" to confirm.', 'info');
+                  }}
+                  className="btn btn-outline btn-outline-danger flex-center gap-1"
+                  style={{ fontSize: '0.85rem', padding: '0.45rem 0.85rem' }}
+                >
+                  <Trash2 size={14} /> Remove Photo
+                </button>
+              )}
+            </div>
+            {form.certificateImg && (
+              <div className="img-preview-thumb margin-top" style={{ marginTop: '0.75rem' }}>
+                <img src={form.certificateImg} alt="Certificate preview" style={{ maxHeight: '180px', borderRadius: '8px' }} />
+              </div>
+            )}
+          </div>
+
+          <div className="form-group">
+            <label>Credential Website URL (Optional)</label>
+            <input
+              type="text"
+              value={form.credentialUrl}
+              onChange={(e) => setForm({ ...form, credentialUrl: e.target.value })}
+              placeholder="https://..."
+            />
+          </div>
+
+          <div className="toggle-switch-wrapper">
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={form.isVisible}
+                onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
+              />
+              <span className="toggle-slider" />
+            </label>
+            <span>Visible on Website</span>
+          </div>
+
+          <div className="modal-actions">
+            <button type="button" onClick={closeModal} className="btn btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary flex-center gap-2">
+              <Save size={16} /> Save Certification
+            </button>
+          </div>
+        </form>
+      </AdminModal>
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal

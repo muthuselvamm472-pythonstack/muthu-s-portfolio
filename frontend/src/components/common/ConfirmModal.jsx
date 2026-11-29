@@ -30,7 +30,7 @@ export const ConfirmModal = ({
           <div className={`confirm-icon-badge ${danger ? 'badge-danger' : 'badge-warning'}`}>
             {danger ? <Trash2 size={24} /> : <AlertTriangle size={24} />}
           </div>
-          <button className="confirm-close-btn" onClick={onCancel} aria-label="Close modal">
+          <button type="button" className="confirm-close-btn" onClick={onCancel} aria-label="Close modal">
             <X size={18} />
           </button>
         </div>

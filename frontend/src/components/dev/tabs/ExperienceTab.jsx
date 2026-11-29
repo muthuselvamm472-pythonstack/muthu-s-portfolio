@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Plus, Edit2, Trash2, Save, X, Eye, EyeOff } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, Eye, EyeOff } from 'lucide-react';
 import { ConfirmModal } from '../../common/ConfirmModal';
+import { AdminModal, syncSaveWithToast, syncDeleteWithToast } from '../../common/AdminModal';
 
 export const ExperienceTab = ({ data, toggleSection, addExperience, updateExperience, deleteExperience, showToast }) => {
   const experiences = data.experiences || [];
@@ -54,24 +55,26 @@ export const ExperienceTab = ({ data, toggleSection, addExperience, updateExperi
     setModalOpen(true);
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingItem(null);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const targetId = editingItem?.id;
     const payload = {
       ...form,
       technologies: typeof form.technologies === 'string'
         ? form.technologies.split(',').map(t => t.trim()).filter(Boolean)
         : form.technologies
     };
-
-    const res = editingItem
-      ? await updateExperience(editingItem.id, payload)
-      : await addExperience(payload);
-    setModalOpen(false);
-    if (res && res.ok) {
-      showToast(editingItem ? 'Experience updated & synced to Cloud!' : 'New experience added & synced to Cloud!', 'success');
-    } else {
-      showToast(`Saved locally — pending Cloud Sync (${res?.error || 'Offline'})`, 'warning');
-    }
+    closeModal();
+    await syncSaveWithToast(
+      () => (targetId ? updateExperience(targetId, payload) : addExperience(payload)),
+      showToast,
+      { isEditing: !!targetId, label: 'Experience', lowerLabel: 'experience' }
+    );
   };
 
   const promptDelete = (id, role) => {
@@ -79,11 +82,14 @@ export const ExperienceTab = ({ data, toggleSection, addExperience, updateExperi
   };
 
   const confirmDelete = async () => {
-    if (deleteTarget) {
-      await deleteExperience(deleteTarget.id);
-      showToast(`Experience "${deleteTarget.role || 'Item'}" deleted`, 'info');
-      setDeleteTarget(null);
-    }
+    const target = deleteTarget;
+    if (!target) return;
+    setDeleteTarget(null);
+    await syncDeleteWithToast(
+      () => deleteExperience(target.id),
+      showToast,
+      `Experience "${target.role || 'Item'}" deleted`
+    );
   };
 
   const toggleVisibility = async (item) => {
@@ -181,125 +187,120 @@ export const ExperienceTab = ({ data, toggleSection, addExperience, updateExperi
       </div>
 
       {/* Edit / Add Modal */}
-      {modalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-box modal-lg">
-            <div className="modal-header">
-              <h3>{editingItem ? 'Edit Experience Entry' : 'Add New Experience Entry'}</h3>
-              <button onClick={() => setModalOpen(false)} className="btn-icon">
-                <X size={18} />
-              </button>
-            </div>
-            <form onSubmit={handleSubmit} className="modal-body">
-              <div className="form-group">
-                <label>Job Title / Role</label>
-                <input
-                  type="text"
-                  value={form.role}
-                  onChange={(e) => setForm({ ...form, role: e.target.value })}
-                  placeholder="e.g. Full Stack Developer, Intern"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Company / Organization</label>
-                <input
-                  type="text"
-                  value={form.company}
-                  onChange={(e) => setForm({ ...form, company: e.target.value })}
-                  placeholder="e.g. Qspiders, ZohoTech"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Location</label>
-                <input
-                  type="text"
-                  value={form.location}
-                  onChange={(e) => setForm({ ...form, location: e.target.value })}
-                  placeholder="e.g. Chennai, Tamil Nadu, India"
-                />
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div className="form-group">
-                  <label>Start Date</label>
-                  <input
-                    type="text"
-                    value={form.startDate}
-                    onChange={(e) => setForm({ ...form, startDate: e.target.value })}
-                    placeholder="e.g. Jan 2024"
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label>End Date</label>
-                  <input
-                    type="text"
-                    value={form.endDate}
-                    onChange={(e) => setForm({ ...form, endDate: e.target.value })}
-                    placeholder="e.g. Feb 2024 or Present"
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label>Description / Key Responsibilities</label>
-                <textarea
-                  rows={4}
-                  value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  placeholder="Describe your achievements and tasks..."
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Technologies Used (comma separated)</label>
-                <input
-                  type="text"
-                  value={form.technologies}
-                  onChange={(e) => setForm({ ...form, technologies: e.target.value })}
-                  placeholder="HTML5, CSS3, JavaScript, React.js"
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Display Order (Numbers Only)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={form.order}
-                  onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
-                  placeholder="e.g. 1"
-                />
-              </div>
-
-              <div className="toggle-switch-wrapper">
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={form.isVisible}
-                    onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
-                  />
-                  <span className="toggle-slider" />
-                </label>
-                <span>Visible on Website</span>
-              </div>
-
-              <div className="modal-actions">
-                <button type="button" onClick={() => setModalOpen(false)} className="btn btn-secondary">
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary flex-center gap-2">
-                  <Save size={16} /> Save Experience
-                </button>
-              </div>
-            </form>
+      <AdminModal
+        isOpen={modalOpen}
+        title={editingItem ? 'Edit Experience Entry' : 'Add New Experience Entry'}
+        onClose={closeModal}
+        size="lg"
+      >
+        <form onSubmit={handleSubmit} className="modal-body">
+          <div className="form-group">
+            <label>Job Title / Role</label>
+            <input
+              type="text"
+              value={form.role}
+              onChange={(e) => setForm({ ...form, role: e.target.value })}
+              placeholder="e.g. Full Stack Developer, Intern"
+              required
+            />
           </div>
-        </div>
-      )}
+
+          <div className="form-group">
+            <label>Company / Organization</label>
+            <input
+              type="text"
+              value={form.company}
+              onChange={(e) => setForm({ ...form, company: e.target.value })}
+              placeholder="e.g. Qspiders, ZohoTech"
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Location</label>
+            <input
+              type="text"
+              value={form.location}
+              onChange={(e) => setForm({ ...form, location: e.target.value })}
+              placeholder="e.g. Chennai, Tamil Nadu, India"
+            />
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+            <div className="form-group">
+              <label>Start Date</label>
+              <input
+                type="text"
+                value={form.startDate}
+                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+                placeholder="e.g. Jan 2024"
+              />
+            </div>
+
+            <div className="form-group">
+              <label>End Date</label>
+              <input
+                type="text"
+                value={form.endDate}
+                onChange={(e) => setForm({ ...form, endDate: e.target.value })}
+                placeholder="e.g. Feb 2024 or Present"
+              />
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label>Description / Key Responsibilities</label>
+            <textarea
+              rows={4}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Describe your achievements and tasks..."
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Technologies Used (comma separated)</label>
+            <input
+              type="text"
+              value={form.technologies}
+              onChange={(e) => setForm({ ...form, technologies: e.target.value })}
+              placeholder="HTML5, CSS3, JavaScript, React.js"
+            />
+          </div>
+
+          <div className="form-group">
+            <label>Display Order (Numbers Only)</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={form.order}
+              onChange={(e) => setForm({ ...form, order: e.target.value.replace(/[^0-9]/g, '') })}
+              placeholder="e.g. 1"
+            />
+          </div>
+
+          <div className="toggle-switch-wrapper">
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={form.isVisible}
+                onChange={(e) => setForm({ ...form, isVisible: e.target.checked })}
+              />
+              <span className="toggle-slider" />
+            </label>
+            <span>Visible on Website</span>
+          </div>
+
+          <div className="modal-actions">
+            <button type="button" onClick={closeModal} className="btn btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary flex-center gap-2">
+              <Save size={16} /> Save Experience
+            </button>
+          </div>
+        </form>
+      </AdminModal>
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal
